@@ -1,0 +1,146 @@
+#===============================================================================================
+# Suite: deploy + configure only (CephFS)
+# Conf:  conf/umbrella/cephfs/deploy_and_configure_3node_4client.yaml
+#        (3 cluster nodes + 4 clients; nfs labels on node2 & node3 only)
+#
+# Stops after: install_prereq -> cephadm deploy (cephfs + mds) -> 4 clients
+# No EC pool. NFS: host labels only (no nfs cluster create).
+#===============================================================================================
+---
+tests:
+  - test:
+      name: setup install pre-requisistes
+      desc: Setup phase to deploy the required pre-requisites for running the tests.
+      module: install_prereq.py
+      abort-on-fail: true
+
+  - test:
+      name: cluster deployment
+      desc: Deploy cluster with CephFS (replicated); nfs via host labels only.
+      module: test_cephadm.py
+      polarion-id: CEPH-83573740
+      destroy-cluster: false
+      abort-on-fail: true
+      config:
+        verify_cluster_health: true
+        steps:
+          - config:
+              command: bootstrap
+              service: cephadm
+              base_cmd_args:
+                verbose: true
+              args:
+                registry-url: registry.redhat.io
+                mon-ip: node1
+                orphan-initial-daemons: true
+                skip-monitoring-stack: true
+          - config:
+              command: add_hosts
+              service: host
+              args:
+                attach_ip_address: true
+                labels: apply-all-labels
+          - config:
+              command: apply
+              service: mgr
+              args:
+                placement:
+                  label: mgr
+          - config:
+              command: apply
+              service: mon
+              args:
+                placement:
+                  label: mon
+          - config:
+              command: apply
+              service: osd
+              args:
+                all-available-devices: true
+          - config:
+              command: shell
+              args:
+                - ceph
+                - fs
+                - volume
+                - create
+                - cephfs
+          - config:
+              command: apply
+              service: mds
+              base_cmd_args:
+                verbose: true
+              pos_args:
+                - cephfs
+              args:
+                placement:
+                  label: mds
+          - config:
+              command: shell
+              args:
+                - ceph
+                - fs
+                - set
+                - cephfs
+                - max_mds
+                - "2"
+
+  - test:
+      name: configure client
+      desc: Configure the Cephfs client system 1
+      module: test_client.py
+      destroy-cluster: false
+      abort-on-fail: true
+      config:
+        command: add
+        id: client.1
+        node: node4
+        install_packages:
+          - ceph-common
+          - ceph-fuse
+        copy_admin_keyring: true
+
+  - test:
+      name: configure client
+      desc: Configure the Cephfs client system 2
+      module: test_client.py
+      destroy-cluster: false
+      abort-on-fail: true
+      config:
+        command: add
+        id: client.2
+        node: node5
+        install_packages:
+          - ceph-common
+          - ceph-fuse
+        copy_admin_keyring: true
+
+  - test:
+      name: configure client
+      desc: Configure the Cephfs client system 3
+      module: test_client.py
+      destroy-cluster: false
+      abort-on-fail: true
+      config:
+        command: add
+        id: client.3
+        node: node6
+        install_packages:
+          - ceph-common
+          - ceph-fuse
+        copy_admin_keyring: true
+
+  - test:
+      name: configure client
+      desc: Configure the Cephfs client system 4
+      module: test_client.py
+      destroy-cluster: false
+      abort-on-fail: true
+      config:
+        command: add
+        id: client.4
+        node: node7
+        install_packages:
+          - ceph-common
+          - ceph-fuse
+        copy_admin_keyring: true

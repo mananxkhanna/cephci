@@ -1,0 +1,45 @@
+# Topology: 3 Ceph nodes + 4 clients
+# nfs labels on node2 and node3 only (labels only — suite does not create NFS cluster)
+# Pair with: suites/umbrella/cephfs/deploy_and_configure_3node_4client.yaml
+globals:
+  - ceph-cluster:
+      name: ceph
+      node1:
+        role:
+          - _admin
+          - mon
+          - mgr
+          - installer
+          - osd
+          - mds
+        no-of-volumes: 4
+        disk-size: 15
+      node2:
+        role:
+          - mon
+          - mgr
+          - osd
+          - mds
+          - nfs
+        no-of-volumes: 4
+        disk-size: 15
+      node3:
+        role:
+          - mon
+          - osd
+          - mds
+          - nfs
+        no-of-volumes: 4
+        disk-size: 15
+      node4:
+        role:
+          - client
+      node5:
+        role:
+          - client
+      node6:
+        role:
+          - client
+      node7:
+        role:
+          - client
