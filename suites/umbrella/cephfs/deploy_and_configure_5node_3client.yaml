@@ -1,9 +1,9 @@
 #===============================================================================================
 # Suite: deploy + configure only (CephFS)
-# Conf:  conf/umbrella/cephfs/deploy_and_configure_5node_4client.yaml
-#        (5 cluster nodes + 4 clients; nfs labels on node3, node4 & node5 only)
+# Conf:  conf/umbrella/cephfs/deploy_and_configure_5node_3client.yaml
+#        (5 cluster nodes + 3 clients; nfs labels on node3, node4 & node5 only)
 #
-# Stops after: install_prereq -> cephadm deploy (cephfs + mds) -> 4 clients
+# Stops after: install_prereq -> cephadm deploy (cephfs + mds) -> 3 clients
 # No EC pool. NFS: host labels only (no nfs cluster create).
 #===============================================================================================
 ---
@@ -125,21 +125,6 @@ tests:
         command: add
         id: client.3
         node: node8
-        install_packages:
-          - ceph-common
-          - ceph-fuse
-        copy_admin_keyring: true
-
-  - test:
-      name: configure client
-      desc: Configure the Cephfs client system 4
-      module: test_client.py
-      destroy-cluster: false
-      abort-on-fail: true
-      config:
-        command: add
-        id: client.4
-        node: node9
         install_packages:
           - ceph-common
           - ceph-fuse
