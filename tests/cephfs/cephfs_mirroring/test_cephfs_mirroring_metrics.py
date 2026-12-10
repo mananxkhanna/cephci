@@ -11,6 +11,15 @@ from utility.log import Log
 log = Log(__name__)
 
 
+def _require_labels_and_counters(label, counter, resource_name, filesystem_name):
+    """Fail clearly when counter dump has no matching metrics entry."""
+    if label is None or counter is None:
+        raise CommandFailed(
+            f"Metrics missing for resource={resource_name} "
+            f"filesystem={filesystem_name} (label={label}, counter={counter})"
+        )
+
+
 def run(ceph_cluster, **kw):
     """
     CEPH-83584059 - Validate end to end cephfs-mirroring metrics reports
@@ -76,11 +85,17 @@ def run(ceph_cluster, **kw):
         log.info(f"fsid on ceph cluster : {fsid}")
         daemon_name = fs_mirroring_utils.get_daemon_name(source_clients[0])
         log.info(f"Name of the cephfs-mirror daemon : {daemon_name}")
-        asok_file = fs_mirroring_utils.get_asok_file(
-            cephfs_mirror_node[0], fsid, daemon_name
+        asok_file = fs_mirroring_utils.get_asok_file_with_connectivity_check(
+            cephfs_mirror_node, fsid, daemon_name
         )
+        if not asok_file:
+            raise CommandFailed(
+                "No accessible cephfs-mirror asok found — daemon may not be running"
+            )
+        asok_host = next(iter(asok_file))
         log.info(
-            f"Admin Socket file of cephfs-mirror daemon : {asok_file[cephfs_mirror_node[0].node.hostname][1]}"
+            "Admin Socket file of cephfs-mirror daemon : %s",
+            asok_file[asok_host][1],
         )
         filesystem_id = fs_mirroring_utils.get_filesystem_id_by_name(
             source_clients[0], source_fs
@@ -104,6 +119,7 @@ def run(ceph_cluster, **kw):
         label, counter = fs_mirroring_utils.get_labels_and_counters(
             resource_name, filesystem_name, data
         )
+        _require_labels_and_counters(label, counter, resource_name, filesystem_name)
         peers = counter.get("mirroring_peers")
 
         if peer_connection == peers:
@@ -135,6 +151,7 @@ def run(ceph_cluster, **kw):
         label, counter = fs_mirroring_utils.get_labels_and_counters(
             resource_name, filesystem_name, data
         )
+        _require_labels_and_counters(label, counter, resource_name, filesystem_name)
 
         peer_cluster_filesystem = label.get("peer_cluster_filesystem")
         if target_fs == peer_cluster_filesystem:
@@ -418,6 +435,7 @@ def run(ceph_cluster, **kw):
         label, counter = fs_mirroring_utils.get_labels_and_counters(
             resource_name, filesystem_name, data_new
         )
+        _require_labels_and_counters(label, counter, resource_name, filesystem_name)
         log.info(f"Labels : {label}")
         log.info(f"Counter : {counter}")
         peers = counter.get("mirroring_peers")
@@ -453,6 +471,7 @@ def run(ceph_cluster, **kw):
         label, counter = fs_mirroring_utils.get_labels_and_counters(
             resource_name, filesystem_name, data_new
         )
+        _require_labels_and_counters(label, counter, resource_name, filesystem_name)
 
         peer_cluster_filesystem = label.get("peer_cluster_filesystem")
         if target_fs_new == peer_cluster_filesystem:
@@ -628,6 +647,7 @@ def run(ceph_cluster, **kw):
         label, counter = fs_mirroring_utils.get_labels_and_counters(
             resource_name, filesystem_name, data_after_snap_delete
         )
+        _require_labels_and_counters(label, counter, resource_name, filesystem_name)
 
         snaps_deleted = counter.get("snaps_deleted")
         log.info(f"Snaps Deleted: {snaps_deleted}")

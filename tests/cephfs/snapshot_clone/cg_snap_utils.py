@@ -422,8 +422,10 @@ class CG_Snap_Utils(object):
         if_await - Default : True (bool type), if --await to be used in quiesce reset command
         kw_args - Other optional args can be given with dict type data such as,
         kw_args = {
-        'task_validate' : True
+        'timeout': 600, 'expiration': 600, 'cmd_timeout': 660, 'task_validate': True
         }
+        timeout/expiration: passed to quiesce CLI when await is set (defaults 600)
+        cmd_timeout: SSH wrapper timeout; default timeout + 60 so MDS can reply first
         task_validate(bool type) : This can be set if quiesce reset command response is to be validated, Default:True
         Returns: If quiesce reset passed, return qs_output ( type : dict) - output of quiesce reset cmd
                  If quiesce reset failed, return 1
@@ -431,10 +433,12 @@ class CG_Snap_Utils(object):
         qs_member_str = ""
         for qs_member in qs_members:
             qs_member_str += f' "{qs_member}" '
+        timeout = kw_args.get("timeout", 600)
+        expiration = kw_args.get("expiration", 600)
         cmd = f"ceph fs quiesce {fs_name} --set-id {qs_id} --reset {qs_member_str} --format json"
         if if_await:
-            cmd += "  --await"
-        cmd_timeout = kw_args.get("cmd_timeout", 300)
+            cmd += f" --await --timeout {timeout} --expiration {expiration}"
+        cmd_timeout = kw_args.get("cmd_timeout", timeout + 60)
         out, rc = client.exec_command(sudo=True, cmd=cmd, timeout=cmd_timeout)
         qs_output = json.loads(out)
         if kw_args.get("task_validate", True):

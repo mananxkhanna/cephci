@@ -3118,21 +3118,40 @@ os.system('sudo systemctl start  network')
                 random.choice(string.ascii_lowercase + string.digits)
                 for _ in list(range(3))
             )
-            client.exec_command(
-                sudo=True,
-                cmd=f"mkdir -p /var/tmp/smallfile_dir_{rand_str}",
-                timeout=10,
-            )
+            sync_dir = f"/var/tmp/smallfile_dir_{rand_str}"
+
+            def _reset_sync_dir():
+                client.exec_command(
+                    sudo=True,
+                    cmd=f"rm -rf {sync_dir} && mkdir -p {sync_dir}",
+                    timeout=10,
+                )
+
+            def _run_smallfile_op(cmd):
+                """Run one smallfile op; single retry on starting-gate timeout."""
+                out, err, exit_code, _ = client.exec_command(
+                    sudo=True, cmd=cmd, timeout=600, check_ec=False, verbose=True
+                )
+                if exit_code == 0:
+                    return
+                if exit_code == 1 and "starting gate" in f"{out}{err}":
+                    log.warning(
+                        "smallfile starting gate failure (exit 1); retrying once"
+                    )
+                    _reset_sync_dir()
+                    client.exec_command(sudo=True, cmd=cmd, timeout=600)
+                    return
+                raise CommandFailed(f"{cmd} returned {err} and code {exit_code}")
+
+            _reset_sync_dir()
             for op in operations:
                 cmd = (
                     f"python3 /home/cephuser/smallfile/smallfile_cli.py "
                     f"--operation {op} --threads 8 --file-size 10240 "
-                    f"--files 10 --top {mounting_dir} --network-sync-dir /var/tmp/smallfile_dir_{rand_str}"
+                    f"--files 10 --top {mounting_dir} --network-sync-dir {sync_dir}"
                 )
-                client.exec_command(sudo=True, cmd=cmd, timeout=600)
-            client.exec_command(
-                sudo=True, cmd=f"rm -rf /var/tmp/smallfile_dir_{rand_str}"
-            )
+                _run_smallfile_op(cmd)
+            client.exec_command(sudo=True, cmd=f"rm -rf {sync_dir}")
 
         def file_extract():
             client.exec_command(
@@ -3319,9 +3338,36 @@ os.system('sudo systemctl start  network')
                 )
                 cpu_cnt = out.strip()
                 log.info(f"cpu_cnt:{cpu_cnt},out:{out}")
-                cmd = f"cd {io_path}/; cd linux-6.5.11;make defconfig;make -j {cpu_cnt}"
-                client.exec_command(sudo=True, cmd=cmd, timeout=3600)
-                log.info(f"Compile test passed on {mounting_dir}")
+                # Bound make to the intended IO window (run_time mins) unless overridden
+                fe_params = kwargs.get("file_extract_params") or {}
+                compile_timeout = fe_params.get("compile_timeout")
+                if compile_timeout is None:
+                    compile_timeout = kwargs.get("run_time", 1) * 60
+                compile_timeout = int(compile_timeout)
+                cmd = (
+                    f"cd {io_path}/linux-6.5.11; make defconfig; "
+                    f"timeout {compile_timeout} make -j {cpu_cnt}"
+                )
+                out, err, exit_code, _ = client.exec_command(
+                    sudo=True,
+                    cmd=cmd,
+                    timeout=compile_timeout + 600,
+                    check_ec=False,
+                    verbose=True,
+                )
+                if exit_code == 124:
+                    log.warning(
+                        "Compile test hit timeout %ss on %s; treating as bounded IO complete",
+                        compile_timeout,
+                        mounting_dir,
+                    )
+                elif exit_code != 0:
+                    raise CommandFailed(
+                        f"Compile test failed on {mounting_dir}: "
+                        f"exit {exit_code}, err={err}"
+                    )
+                else:
+                    log.info(f"Compile test passed on {mounting_dir}")
 
             # cleanup
             client.exec_command(

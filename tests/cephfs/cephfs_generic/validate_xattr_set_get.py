@@ -1,5 +1,6 @@
 import random
 import string
+import time
 import traceback
 
 from ceph.ceph import CommandFailed
@@ -7,6 +8,11 @@ from tests.cephfs.cephfs_utilsV1 import FsUtils
 from utility.log import Log
 from utility.retry import retry
 from utility.utils import get_storage_stats
+
+# File layout vxattrs can early-reply before journal commit; other clients
+# (kernel mount) may see the old value until the next MDS tick (~5s).
+XATTR_GET_POLL_TIMEOUT = 10
+XATTR_GET_POLL_INTERVAL = 0.5
 
 log = Log(__name__)
 
@@ -280,11 +286,19 @@ def verify_pool_attributes(
     before_objects = get_storage_stats(client, pool_name=pool_name)
 
     fs_util.set_xattrs(client, path, key=attr_name, value=f"{attr_value}")
-    out, rc = fs_util.get_xattrs(client, kernel_path, key=attr_name)
-    if f"{attr_value}" not in out:
-        raise CommandFailed(
-            f"Failed to set the correct value for ceph.dir.layout.pool_name. Value set is {out}"
-        )
+    expected = f"{attr_value}"
+    deadline = time.time() + XATTR_GET_POLL_TIMEOUT
+    out = ""
+    while True:
+        out, rc = fs_util.get_xattrs(client, kernel_path, key=attr_name)
+        if expected in out:
+            break
+        if time.time() >= deadline:
+            raise CommandFailed(
+                f"Failed to set the correct value for {attr_name}. "
+                f"Expected {expected}, got {out}"
+            )
+        time.sleep(XATTR_GET_POLL_INTERVAL)
     if is_file:
         client.exec_command(
             sudo=True, cmd=f"dd if=/dev/zero of={kernel_path} bs=10M count=10"

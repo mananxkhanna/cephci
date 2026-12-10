@@ -1,46 +1,17 @@
-# datetime module supplies classes to work with date and time
-import datetime
-import json
 import secrets
 import string
 import time
 import traceback
 
 from ceph.ceph import CommandFailed
+from ceph.ceph_admin import CephAdmin
 from ceph.parallel import parallel
+from ceph.rados.core_workflows import RadosOrchestrator
 from tests.cephfs.cephfs_utilsV1 import FsUtils
+from tests.rados.stretch_cluster import wait_for_clean_pg_sets
 from utility.log import Log
 
 log = Log(__name__)
-
-
-def check_clean_pgs(client, timeout=600):
-    """
-    Verify all pgs are active+clean
-    :param client: client node
-    :param timeout: timeout for checking pg state
-    """
-    timeout = datetime.timedelta(seconds=timeout)
-    starttime = datetime.datetime.now()
-    out, rc = client[0].exec_command(sudo=True, cmd="ceph pg stat --format json")
-    output = json.loads(out)
-    total_pgs = output["pg_summary"]["num_pgs"]
-    log.info(f"total pgs = {total_pgs}")
-    while datetime.datetime.now() - starttime <= timeout:
-        out, rc = client[0].exec_command(sudo=True, cmd="ceph pg stat --format json")
-        out = json.loads(out)
-        output = out["pg_summary"]["num_pg_by_state"]
-        active_clean_pgs = ""
-        for item in output:
-            if item["name"] == "active+clean":
-                active_clean_pgs = item["num"]
-                log.info(f"active+clean pgs = {active_clean_pgs}")
-        if active_clean_pgs == total_pgs:
-            log.info("All pgs are active+clean")
-            return 0
-        time.sleep(10)
-    log.error("pgs are not active+clean")
-    return 1
 
 
 def run(ceph_cluster, **kw):
@@ -78,6 +49,8 @@ def run(ceph_cluster, **kw):
 
         test_data = kw.get("test_data")
         fs_util = FsUtils(ceph_cluster, test_data=test_data)
+        cephadm = CephAdmin(cluster=ceph_cluster, **config)
+        rados_obj = RadosOrchestrator(node=cephadm)
         erasure = (
             FsUtils.get_custom_config_value(test_data, "erasure")
             if test_data
@@ -179,9 +152,16 @@ def run(ceph_cluster, **kw):
                 p.spawn(clients[0].exec_command, sudo=True, cmd=commands[num])
                 time.sleep(1)
         log.info("Verifying pgs are in active+clean state")
-        rc = check_clean_pgs(clients)
-        if rc == 1:
-            return 1
+        for pool in (data_pool, metadata_pool):
+            if not wait_for_clean_pg_sets(
+                rados_obj,
+                timeout=600,
+                sleep_interval=10,
+                test_pool=pool,
+                recovery_thread=False,
+            ):
+                log.error("pgs are not active+clean for pool %s", pool)
+                return 1
         log.info(
             "Change cephfs data and metadata pool pg_num and pgp_num to existing size '-2' with client IO running"
         )
@@ -202,9 +182,16 @@ def run(ceph_cluster, **kw):
                 p.spawn(clients[0].exec_command, sudo=True, cmd=commands[num])
                 time.sleep(1)
         log.info("Verifying pgs are in active+clean state")
-        rc = check_clean_pgs(clients)
-        if rc == 1:
-            return 1
+        for pool in (data_pool, metadata_pool):
+            if not wait_for_clean_pg_sets(
+                rados_obj,
+                timeout=600,
+                sleep_interval=10,
+                test_pool=pool,
+                recovery_thread=False,
+            ):
+                log.error("pgs are not active+clean for pool %s", pool)
+                return 1
         return 0
     except CommandFailed as e:
         log.info(e)

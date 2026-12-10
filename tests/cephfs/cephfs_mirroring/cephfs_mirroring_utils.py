@@ -3117,6 +3117,68 @@ def _ensure_ceph_common(asok_file):
             log.warning("dnf install ceph-common failed (non-fatal): %s", e)
 
 
+def _asok_exposes_fs_mirror(node, fsid, asok_path):
+    """Return True if admin socket help lists cephfs-mirror commands."""
+    asok_basename = asok_path.rsplit("/", 1)[-1]
+    asok_dir = f"/var/run/ceph/{fsid}"
+    out, err = node.exec_command(
+        sudo=True,
+        cmd=f"cd {asok_dir} && ceph --admin-daemon {asok_basename} help",
+        check_ec=False,
+    )
+    if out and "fs mirror" in out:
+        return True
+    log.warning("asok %s missing fs mirror commands (err=%s)", asok_basename, err)
+    return False
+
+
+def _refresh_mirror_asok_file(fsid, asok_file):
+    """
+    Re-pick a live cephfs-mirror asok on nodes from ``asok_file``.
+
+    Mirror daemons leave multiple ``ceph-client.cephfs-mirror.*.asok`` files;
+    peer/worker sockets only expose config help and reject
+    ``fs mirror peer status``. Prefer a socket whose help includes
+    ``fs mirror``. Updates ``asok_file`` in place when a replacement is found.
+    Signature of callers of ``wait_for_sync_idle`` is unchanged.
+    """
+    asok_dir = f"/var/run/ceph/{fsid}"
+    seed_nodes = []
+    for _host, entry in asok_file.items():
+        node = entry[0]
+        if node not in seed_nodes:
+            seed_nodes.append(node)
+
+    refreshed = {}
+    for node in seed_nodes:
+        try:
+            node.exec_command(sudo=True, cmd="dnf install -y ceph-common --nogpgcheck")
+        except Exception as e:
+            log.warning("dnf install ceph-common failed (non-fatal): %s", e)
+        file_output, _ = node.exec_command(
+            sudo=True,
+            cmd=f"ls -1tr {asok_dir}/ceph-client.cephfs-mirror.* 2>/dev/null",
+            check_ec=False,
+        )
+        for asok_path in (f.strip() for f in file_output.split("\n") if f.strip()):
+            if not _asok_exposes_fs_mirror(node, fsid, asok_path):
+                continue
+            hostname = getattr(getattr(node, "node", node), "hostname", str(node))
+            refreshed[hostname] = [node, asok_path]
+            log.info("Refreshed mirror asok: %s on %s", asok_path, hostname)
+            break
+        if refreshed:
+            break
+
+    if not refreshed:
+        raise CommandFailed(
+            "No accessible cephfs-mirror asok exposing 'fs mirror' " f"under {asok_dir}"
+        )
+    asok_file.clear()
+    asok_file.update(refreshed)
+    return asok_file
+
+
 @retry(CommandFailed, tries=10, delay=30, backoff=1)
 def wait_for_sync_idle(fs_name, fsid, asok_file, filesystem_id, peer_uuid, paths):
     """
@@ -3134,18 +3196,46 @@ def wait_for_sync_idle(fs_name, fsid, asok_file, filesystem_id, peer_uuid, paths
     Raises:
         CommandFailed: If any path is not in 'idle' state (triggers retry).
         RuntimeError: If asok_file is empty.
+
+    Note:
+        Positional signature is unchanged. Stale/non-mirror asok paths are
+        refreshed in place (probe ``help`` for ``fs mirror``) so callers such
+        as snap-schedule and sync-perf do not need updates.
     """
     if not asok_file:
         raise RuntimeError("asok_file dict is empty; no mirror daemon to query")
 
-    node, asok = next(iter(asok_file.items()))
+    _host, asok = next(iter(asok_file.items()))
+    if not _asok_exposes_fs_mirror(asok[0], fsid, asok[1]):
+        log.warning("wait_for_sync_idle: stale/non-mirror asok; refreshing")
+        _refresh_mirror_asok_file(fsid, asok_file)
+
+    _host, asok = next(iter(asok_file.items()))
     asok_basename = asok[1].rsplit("/", 1)[-1]
     asok_dir = f"/var/run/ceph/{fsid}"
     cmd = (
         f"cd {asok_dir} && ceph --admin-daemon {asok_basename} fs mirror peer status "
         f"{fs_name}@{filesystem_id} {peer_uuid} -f json"
     )
-    out, _ = asok[0].exec_command(sudo=True, cmd=cmd)
+    try:
+        out, _ = asok[0].exec_command(sudo=True, cmd=cmd)
+    except CommandFailed as exc:
+        # Socket went bad between help probe and status (or race with restart).
+        if "invalid command" in str(exc) or "no valid command" in str(exc):
+            log.warning(
+                "wait_for_sync_idle: peer status rejected asok; refreshing once"
+            )
+            _refresh_mirror_asok_file(fsid, asok_file)
+            _host, asok = next(iter(asok_file.items()))
+            asok_basename = asok[1].rsplit("/", 1)[-1]
+            cmd = (
+                f"cd {asok_dir} && ceph --admin-daemon {asok_basename} "
+                f"fs mirror peer status {fs_name}@{filesystem_id} "
+                f"{peer_uuid} -f json"
+            )
+            out, _ = asok[0].exec_command(sudo=True, cmd=cmd)
+        else:
+            raise
     data = _normalize_asok_peer_status(json.loads(out))
 
     for path in paths:

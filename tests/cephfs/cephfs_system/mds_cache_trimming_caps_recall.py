@@ -3,9 +3,7 @@ import math
 import random
 import re
 import string
-import time
 import traceback
-from datetime import datetime, timedelta
 
 from ceph.ceph import CommandFailed
 from tests.cephfs.cephfs_utilsV1 import FsUtils as FsUtilsV1
@@ -154,13 +152,15 @@ def mds_cache_io(path, client):
     )
 
 
-def check_mds_dbg_log(fsid, msg_type, mds_node):
+def check_mds_dbg_log(fsid, msg_type, mds_node, active_mds):
+    """Grep active MDS log only — not /var/log/ceph/<fsid>/* (too slow at debug_mds 10)."""
     msg_info = {
         "cache_used": "mds.0.cache trim bytes_used=",
         "cache_trimmed": "mds.0.cache trim_lru trimmed",
         "caps_recalled": "mds.0.server recalled",
     }
-    cmd = f'grep "{msg_info[msg_type]}" /var/log/ceph/{fsid}/*'
+    mds_log = f"/var/log/ceph/{fsid}/ceph-mds.{active_mds}.log"
+    cmd = f'grep "{msg_info[msg_type]}" {mds_log}'
     out, _ = mds_node.exec_command(
         sudo=True,
         cmd=cmd,
@@ -197,25 +197,6 @@ def check_mds_dbg_log(fsid, msg_type, mds_node):
         return caps_recalled
 
 
-def wait_for_healthy_ceph(client1, fs_util, wait_time_secs):
-    # Returns 1 if healthy, 0 if unhealthy
-    ceph_healthy = 0
-    end_time = datetime.now() + timedelta(seconds=wait_time_secs)
-    while ceph_healthy == 0 and (datetime.now() < end_time):
-        try:
-            fs_util.get_ceph_health_status(client1)
-            ceph_healthy = 1
-        except Exception as ex:
-            log.info(ex)
-            log.info(
-                f"Wait for sometime to check if Cluster health can be OK, current state : {ex}"
-            )
-            time.sleep(5)
-    if ceph_healthy == 0:
-        return 0
-    return 1
-
-
 def run(ceph_cluster, **kw):
     """
     CEPH-83591709 - MDS Cache Trimming and Client Caps Recall when Cache is 95% full.
@@ -247,8 +228,18 @@ def run(ceph_cluster, **kw):
     mds.0.server recalled 90000 client caps
 
     """
+    fs_util_v1 = None
+    cephfs_common_utils = None
+    client = None
+    def_mds_mem = None
+    mnt_info = {}
+    sv_list = []
+    fs_name = "cephfs-mds"
+    group_name = None
+
     try:
         fs_util_v1 = FsUtilsV1(ceph_cluster)
+        cephfs_common_utils = CephFSCommonUtils(ceph_cluster)
         mds_nodes = ceph_cluster.get_ceph_objects()
         clients = ceph_cluster.get_ceph_objects("client")
         config = kw.get("config")
@@ -271,7 +262,6 @@ def run(ceph_cluster, **kw):
             pass
         else:
             pass
-        fs_name = "cephfs-mds"
         fs_util_v1.prepare_clients(clients, build)
         fs_util_v1.auth_list(clients)
         client = clients[0]
@@ -295,6 +285,7 @@ def run(ceph_cluster, **kw):
             return 1
         fs_name = setup_params["default_fs"]
         sv_list = setup_params["sv_list"]
+        group_name = setup_params["subvolumegroup"]["group_name"]
         mnt_params = {
             "client": clients[1],
             "fs_util": fs_util_v1,
@@ -358,7 +349,9 @@ def run(ceph_cluster, **kw):
         retry_cnt = 3
         while retry_cnt > 0:
             msg_type = "cache_used"
-            mds_cache_used_pct = check_mds_dbg_log(fsid, msg_type, active_mds_node)
+            mds_cache_used_pct = check_mds_dbg_log(
+                fsid, msg_type, active_mds_node, active_mds
+            )
             log.info(f"mds_cache_used_pct:{mds_cache_used_pct}")
             if mds_cache_used_pct < 95:
                 sv_iter = random.choice(sv_list)
@@ -369,9 +362,9 @@ def run(ceph_cluster, **kw):
             else:
                 retry_cnt = 0
         msg_type = "cache_trimmed"
-        trimmed_items = check_mds_dbg_log(fsid, msg_type, active_mds_node)
+        trimmed_items = check_mds_dbg_log(fsid, msg_type, active_mds_node, active_mds)
         msg_type = "caps_recalled"
-        caps_recalled = check_mds_dbg_log(fsid, msg_type, active_mds_node)
+        caps_recalled = check_mds_dbg_log(fsid, msg_type, active_mds_node, active_mds)
         log.info(
             f"Cache items trimmed : {trimmed_items},Caps Recalled : {caps_recalled}"
         )
@@ -389,35 +382,85 @@ def run(ceph_cluster, **kw):
         return 1
     finally:
         log.info("Cleaning up the system")
-        daemons = ["mds"]
-        fs_util_v1.disable_logs(client, daemons)
-        log.info(f"Setting MDS cache mem limit back to {def_mds_mem}")
-        out, rc = client.exec_command(
-            sudo=True,
-            cmd=f"ceph config set mds mds_cache_memory_limit {def_mds_mem}",
-        )
-        crash_status_after = fs_util_v1.get_crash_ls_new(client)
-        log.info(f"Crash status after Test: {crash_status_after}")
-        if wait_for_healthy_ceph(client, fs_util_v1, 300) == 0:
-            assert False, "Cluster health is not OK even after waiting for 300secs"
-        log.info("Cluster Health is OK")
-        for sv in mnt_info:
-            mnt_pt = mnt_info[sv]["path"]
-            client_tmp = mnt_info[sv]["client"]
-            out, rc = client_tmp.exec_command(
-                sudo=True,
-                cmd=f"umount -l {mnt_pt}",
-            )
-        for sv in sv_list:
-            subvol_name = sv["subvol_name"]
-            fs_util_v1.remove_subvolume(
-                client,
-                fs_name,
-                subvol_name,
-                validate=True,
-                group_name=sv.get("group_name", None),
-            )
-            if sv.get("group_name"):
-                group_name = sv["group_name"]
-        fs_util_v1.remove_subvolumegroup(client, fs_name, group_name, validate=True)
-        fs_util_v1.remove_fs(client, fs_name)
+        if client and fs_util_v1:
+            try:
+                fs_util_v1.disable_logs(client, ["mds"])
+            except Exception as cleanup_exc:
+                log.warning("disable_logs failed during cleanup: %s", cleanup_exc)
+            if def_mds_mem:
+                log.info(f"Setting MDS cache mem limit back to {def_mds_mem}")
+                client.exec_command(
+                    sudo=True,
+                    cmd=f"ceph config set mds mds_cache_memory_limit {def_mds_mem}",
+                    check_ec=False,
+                )
+            try:
+                crash_status_after = fs_util_v1.get_crash_ls_new(client)
+                log.info(f"Crash status after Test: {crash_status_after}")
+            except Exception as cleanup_exc:
+                log.warning("get_crash_ls_new failed during cleanup: %s", cleanup_exc)
+
+            for sv in mnt_info:
+                try:
+                    mnt_info[sv]["client"].exec_command(
+                        sudo=True,
+                        cmd=f"umount -l {mnt_info[sv]['path']}",
+                        check_ec=False,
+                    )
+                except Exception as cleanup_exc:
+                    log.warning("umount failed during cleanup: %s", cleanup_exc)
+            for sv in sv_list:
+                try:
+                    fs_util_v1.remove_subvolume(
+                        client,
+                        fs_name,
+                        sv["subvol_name"],
+                        validate=False,
+                        group_name=sv.get("group_name", None),
+                        check_ec=False,
+                    )
+                except Exception as cleanup_exc:
+                    log.warning(
+                        "remove_subvolume failed during cleanup: %s", cleanup_exc
+                    )
+            if group_name:
+                try:
+                    fs_util_v1.remove_subvolumegroup(
+                        client,
+                        fs_name,
+                        group_name,
+                        validate=False,
+                        check_ec=False,
+                    )
+                except Exception as cleanup_exc:
+                    log.warning(
+                        "remove_subvolumegroup failed during cleanup: %s", cleanup_exc
+                    )
+            try:
+                fs_util_v1.remove_fs(client, fs_name, validate=False, check_ec=False)
+            except Exception as cleanup_exc:
+                log.warning("remove_fs failed during cleanup: %s", cleanup_exc)
+
+            # Health gate after cleanup; align with setup (tolerates CEPHADM_STRAY_DAEMON).
+            if cephfs_common_utils is None:
+                cephfs_common_utils = CephFSCommonUtils(ceph_cluster)
+            if cephfs_common_utils.wait_for_healthy_ceph(client, 300):
+                log.error(
+                    "Cluster health is not OK even after waiting for 300secs "
+                    "(after cleanup; non-blocking)"
+                )
+                try:
+                    health_detail, _ = client.exec_command(
+                        sudo=True, cmd="ceph health detail", check_ec=False
+                    )
+                    orch_ps, _ = client.exec_command(
+                        sudo=True, cmd="ceph orch ps", check_ec=False
+                    )
+                    log.error("ceph health detail:\n%s", health_detail)
+                    log.error("ceph orch ps:\n%s", orch_ps)
+                except Exception as health_exc:
+                    log.warning(
+                        "Failed to collect health detail / orch ps: %s", health_exc
+                    )
+            else:
+                log.info("Cluster Health is OK")

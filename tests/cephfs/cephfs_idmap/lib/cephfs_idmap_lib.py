@@ -10,6 +10,7 @@ import string
 import traceback
 
 from ceph.ceph import CommandFailed
+from ceph.utils import get_node_by_id
 from tests.cephfs.cephfs_utilsV1 import FsUtils
 from tests.cephfs.lib.cephfs_common_lib import CephFSCommonUtils
 from utility.log import Log
@@ -29,7 +30,9 @@ ALT_IDMAP_SPEC = f"b:{IDMAP_BASE_UID_B}:0:{IDMAP_RANGE}"
 IDMAP_SYSFS_PARAM = "/sys/module/ceph/parameters/enable_unsafe_idmap"
 DMESG_FAIL_PATTERNS = ("mount_setattr",)
 # Matches test_client.py steps in tier-2_cephfs_test-idmap.yaml (node8, node9).
-CONFIGURED_CLIENT_COUNT = 2
+# Do not use get_ceph_objects("client")[:N] — inventory order can put
+# unprepared client-role nodes (node10/node11) ahead of suite clients.
+CONFIGURED_CLIENT_NODES = ("node8", "node9")
 
 
 def get_configured_clients(ceph_cluster, test_data=None, config=None):
@@ -37,29 +40,41 @@ def get_configured_clients(ceph_cluster, test_data=None, config=None):
     Return only client nodes prepared by the suite bootstrap.
 
     Cluster conf may define more client-role nodes than test_client.py configures.
+    Select by suite node ids (default node8/node9), not inventory order.
     """
     all_clients = ceph_cluster.get_ceph_objects("client")
-    count = CONFIGURED_CLIENT_COUNT
+    node_ids = list(CONFIGURED_CLIENT_NODES)
 
-    if test_data and test_data.get("idmap_suite", {}).get("configured_client_count"):
-        count = test_data["idmap_suite"]["configured_client_count"]
-    if config and config.get("configured_client_count"):
-        count = config["configured_client_count"]
+    if test_data and test_data.get("idmap_suite", {}).get("configured_client_nodes"):
+        node_ids = list(test_data["idmap_suite"]["configured_client_nodes"])
+    if config and config.get("configured_client_nodes"):
+        node_ids = list(config["configured_client_nodes"])
 
-    if len(all_clients) < count:
-        raise CommandFailed(
-            f"Expected at least {count} configured client node(s), "
-            f"found {len(all_clients)} with client role"
-        )
+    clients = []
+    for node_id in node_ids:
+        node = get_node_by_id(ceph_cluster, node_id)
+        if not node:
+            raise CommandFailed(
+                f"Suite client node '{node_id}' not found in cluster inventory"
+            )
+        matches = [
+            client for client in all_clients if client.node.hostname == node.hostname
+        ]
+        if not matches:
+            raise CommandFailed(
+                f"No client-role CephObject for suite node '{node_id}' "
+                f"({node.hostname})"
+            )
+        clients.append(matches[0])
 
-    clients = all_clients[:count]
     log.info(
         "Using %d configured client(s): %s",
         len(clients),
         ", ".join(client.node.hostname for client in clients),
     )
-    if len(all_clients) > count:
-        skipped = all_clients[count:]
+    selected = {client.node.hostname for client in clients}
+    skipped = [client for client in all_clients if client.node.hostname not in selected]
+    if skipped:
         log.info(
             "Skipping %d unconfigured client node(s): %s",
             len(skipped),

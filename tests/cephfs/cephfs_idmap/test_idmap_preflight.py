@@ -7,7 +7,7 @@ Confirms cluster health, kernel CephFS client availability, and plain mount smok
 import traceback
 
 from tests.cephfs.cephfs_idmap.lib.cephfs_idmap_lib import (
-    CONFIGURED_CLIENT_COUNT,
+    CONFIGURED_CLIENT_NODES,
     FS_NAME,
     IdmapTestHelper,
     init_idmap_test,
@@ -55,7 +55,7 @@ def run(ceph_cluster, **kw):
                 "fs_name": FS_NAME,
                 "validated_suffix": suffix,
                 "client_count": len(clients),
-                "configured_client_count": CONFIGURED_CLIENT_COUNT,
+                "configured_client_nodes": list(CONFIGURED_CLIENT_NODES),
                 "mds_has_owner_uidgid": mds_owner_uidgid,
             }
 

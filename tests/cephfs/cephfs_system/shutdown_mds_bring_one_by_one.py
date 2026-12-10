@@ -173,8 +173,9 @@ def run(ceph_cluster, **kw):
         mdsmap5 = output5["mdsmap"]
         log.debug("Output of mdsmap5: {}".format(mdsmap5))
         for mds in mdsmap5:
-            if mds["state"] == "failed":
-                raise CommandFailed(f"mds {mds['name']} is not in active state")
+            if mds.get("state") == "failed":
+                mds_id = mds.get("name") or f"rank {mds.get('rank')}"
+                raise CommandFailed(f"mds {mds_id} is not in active state")
         return 0
     except Exception as e:
         log.error(e)

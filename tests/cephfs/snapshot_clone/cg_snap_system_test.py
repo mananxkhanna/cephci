@@ -1,4 +1,5 @@
 import datetime
+import json
 import random
 import re
 import string
@@ -172,11 +173,53 @@ def run(ceph_cluster, **kw):
         if len(crash_status_after) > len(crash_status_before):
             assert False, "Post test validation failed, please check crash report above"
         qs_cnt += 1
+
+        def _delete_subvol_snaps(subvol_name, group_name=None):
+            """Remove leftover snaps so remove_subvolume does not hit ENOTEMPTY."""
+            list_cmd = (
+                f"ceph fs subvolume snapshot ls {default_fs} {subvol_name} "
+                f"--format json"
+            )
+            if group_name:
+                list_cmd += f" --group_name {group_name}"
+            out, err = client1.exec_command(sudo=True, cmd=list_cmd, check_ec=False)
+            if client1.node.exit_status:
+                log.warning(
+                    "snapshot ls during cleanup failed for %s: %s %s",
+                    subvol_name,
+                    out,
+                    err,
+                )
+                return
+            try:
+                snaps = json.loads(out)
+            except json.JSONDecodeError:
+                log.warning(
+                    "snapshot ls during cleanup returned non-JSON for %s: %s",
+                    subvol_name,
+                    out,
+                )
+                return
+            if not isinstance(snaps, list):
+                return
+            for entry in snaps:
+                snap_name = entry.get("name")
+                if not snap_name:
+                    continue
+                rm_kwargs = {"validate": False, "check_ec": False}
+                if group_name:
+                    rm_kwargs["group_name"] = group_name
+                fs_util_v1.remove_snapshot(
+                    client1, default_fs, subvol_name, snap_name, **rm_kwargs
+                )
+
         for i in range(1, qs_cnt):
             subvol_name = f"sv_def_{i}"
+            _delete_subvol_snaps(subvol_name)
             fs_util_v1.remove_subvolume(client1, default_fs, subvol_name, validate=True)
         for i in range(1, qs_cnt):
             subvol_name = f"sv_non_def_{i}"
+            _delete_subvol_snaps(subvol_name, group_name="subvolgroup_cg")
             fs_util_v1.remove_subvolume(
                 client1,
                 default_fs,
@@ -664,7 +707,9 @@ def cg_stress(cg_test_params):
                 check_ec=False,
             )
             log.info(f"Reset the quiesce set - {qs_set}")
-            cg_snap_util.cg_quiesce_reset(client, qs_id_val, qs_set, cmd_timeout=600)
+            cg_snap_util.cg_quiesce_reset(
+                client, qs_id_val, qs_set, timeout=600, expiration=600
+            )
             client.exec_command(
                 sudo=True,
                 cmd="ceph config set mds log_to_file false",

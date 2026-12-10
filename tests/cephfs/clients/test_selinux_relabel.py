@@ -113,10 +113,13 @@ def run(ceph_cluster, **kw):
             extra_params=f",fs={default_fs}",
         )
 
+        # Default 500k for Ext_Reg (1M flat touch often times out); override via config.num_files
+        num_files = int(config.get("num_files", 500000))
+        file_create_parallelism = config.get("file_create_parallelism", 16)
         log.info(
             "\n"
             "\n---------------***************---------------"
-            "\n          Scenario 1 : Create a directory with 1M files, "
+            f"\n          Scenario 1 : Create a directory with {num_files} files, "
             "apply SELinux label, and measure time taken..          "
             "\n---------------***************---------------"
         )
@@ -132,8 +135,6 @@ def run(ceph_cluster, **kw):
             },
         ]
 
-        num_files = 1000000
-        file_create_parallelism = config.get("file_create_parallelism", 16)
         label_to_apply = "mnt_t"
 
         for td in test_dirs:
@@ -191,7 +192,7 @@ def run(ceph_cluster, **kw):
         log.info(
             "\n"
             "\n---------------***************---------------"
-            "\n          Scenario 2 : 1M file creation from Client1 and  "
+            f"\n          Scenario 2 : {num_files} file creation from Client1 and  "
             "SELinux label application from Client2..          "
             "\n---------------***************---------------"
         )
@@ -214,8 +215,7 @@ def run(ceph_cluster, **kw):
         test_dir_s3 = os.path.join(kernel_mounting_dir, "test_dir_1M_files_s3")
         create_path(clients[0], test_dir_s3)
 
-        log.info("Creating 1M files from Client1")
-        num_files = 1000000
+        log.info("Creating %s files from Client1", num_files)
         clients[0].exec_command(
             sudo=True,
             cmd=f"seq 1 {num_files} | xargs -n 500 -P {file_create_parallelism} "

@@ -257,12 +257,16 @@ def run(ceph_cluster, **kw):
             )
 
         synced_snapshots = []
+        # Connectivity check keys by the host where the asok was found (HA may
+        # resolve to a peer), not by the inventory node used for the lookup.
+        asok_path1 = next(iter(asok_file1.values()))[1]
+        asok_path2 = next(iter(asok_file2.values()))[1]
         validate_synced_snaps_on_mirror_node1 = (
             fs_mirroring_utils.extract_synced_snapshots(
                 cephfs_mirror_node[0],
                 source_fs,
                 fsid,
-                asok_file1[cephfs_mirror_node[0].node.hostname][1],
+                asok_path1,
                 filesystem_id,
                 peer_uuid,
             )
@@ -278,7 +282,7 @@ def run(ceph_cluster, **kw):
                 cephfs_mirror_node[1],
                 source_fs,
                 fsid,
-                asok_file2[cephfs_mirror_node[1].node.hostname][1],
+                asok_path2,
                 filesystem_id,
                 peer_uuid,
             )
