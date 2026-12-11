@@ -220,13 +220,30 @@ def run(ceph_cluster, **kw):
         return 1
     finally:
         log.info("Clean up the system")
+        # Teardown only — pass/fail already decided. Do not raise if a snap
+        # was never created (e.g. failed before snap_f1 mkdir in Run 7 #19).
         log.info("Delete the snapshots")
         snapshots_to_delete = [
             f"{kernel_mounting_dir_1}{subvol1_path}.snap/snap_k1*",
             f"{fuse_mounting_dir_1}{subvol2_path}.snap/snap_f1*",
         ]
         for snapshot_path in snapshots_to_delete:
-            source_clients[0].exec_command(sudo=True, cmd=f"rmdir {snapshot_path}")
+            listed, _ = source_clients[0].exec_command(
+                sudo=True,
+                cmd=f"bash -c 'shopt -s nullglob; ls -d {snapshot_path}'",
+                check_ec=False,
+            )
+            snaps = [s for s in (listed or "").splitlines() if s.strip()]
+            if not snaps:
+                log.info(
+                    "Cleanup: snapshot not present, skipping rmdir: %s",
+                    snapshot_path,
+                )
+                continue
+            for snap in snaps:
+                source_clients[0].exec_command(
+                    sudo=True, cmd=f"rmdir {snap}", check_ec=False
+                )
 
         log.info("Unmount the paths")
         paths_to_unmount = [kernel_mounting_dir_1, fuse_mounting_dir_1]

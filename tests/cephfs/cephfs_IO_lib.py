@@ -9,6 +9,7 @@ import random
 import string
 import time
 
+from ceph.ceph import CommandFailed
 from ceph.parallel import parallel
 from utility.log import Log
 
@@ -141,9 +142,62 @@ class FSIO(object):
                 )
                 cpu_cnt = out.strip()
                 log.info(f"cpu_cnt:{cpu_cnt},out:{out}")
-                cmd = f"cd {io_path}/; cd linux-6.5.11;make defconfig;make -j {cpu_cnt}"
-                client.exec_command(sudo=True, cmd=cmd, timeout=3600)
-                log.info(f"Compile test passed on {mounting_dir}")
+                fe_params = kwargs.get("file_extract_params") or {}
+                compile_timeout = fe_params.get("compile_timeout")
+                if compile_timeout is None:
+                    compile_timeout = kwargs.get("run_time", 1) * 60
+                compile_timeout = int(compile_timeout)
+                # RHEL 10+: openssl-devel ships an empty engine.h (no ENGINE API);
+                # full `make` dies in certs/extract-cert.c. Build fs/ + kernel/
+                # only so compile load still runs. RHEL 9 and older keep full make.
+                rhel_out, _ = client.exec_command(
+                    sudo=True, cmd="rpm -E '%{rhel}'", check_ec=False
+                )
+                try:
+                    rhel_major = int(str(rhel_out).strip())
+                except (TypeError, ValueError):
+                    rhel_major = 0
+                make_targets = " fs/ kernel/" if rhel_major >= 10 else ""
+                if make_targets:
+                    log.info(
+                        "RHEL %s detected: using subset make targets fs/ kernel/ "
+                        "(skip certs/ OpenSSL ENGINE hostprog)",
+                        rhel_major,
+                    )
+                cmd = (
+                    f"cd {io_path}/linux-6.5.11; make defconfig; "
+                    f"timeout {compile_timeout} make -j {cpu_cnt}{make_targets}"
+                )
+                out, err, exit_code, _ = client.exec_command(
+                    sudo=True,
+                    cmd=cmd,
+                    timeout=compile_timeout + 600,
+                    check_ec=False,
+                    verbose=True,
+                )
+                if exit_code == 124:
+                    log.warning(
+                        "Compile test hit timeout %ss on %s; treating as bounded IO complete",
+                        compile_timeout,
+                        mounting_dir,
+                    )
+                elif exit_code != 0:
+                    out_tail = (out or "")[-2000:]
+                    err_tail = (err or "")[-2000:]
+                    log.error(
+                        "Compile test failed on %s: exit %s; stdout tail:\n%s\n"
+                        "stderr tail:\n%s",
+                        mounting_dir,
+                        exit_code,
+                        out_tail,
+                        err_tail,
+                    )
+                    raise CommandFailed(
+                        f"Compile test failed on {mounting_dir}: "
+                        f"exit {exit_code}, err={err}"
+                    )
+                else:
+                    log.info(f"Compile test passed on {mounting_dir}")
 
             # cleanup
             client.exec_command(

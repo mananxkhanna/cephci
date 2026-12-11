@@ -6,6 +6,7 @@ from tests.cephfs.cephfs_mirroring.cephfs_mirroring_utils import CephfsMirroring
 from tests.cephfs.cephfs_mirroring_system.cephfs_mirroring_system_utils import (
     cleanup_mirroring_test_environment,
     collect_background_io_logs,
+    collect_nfs_debug_snapshot,
     run_container_restart,
     run_daemon_redeploy,
     run_node_reboot,
@@ -118,6 +119,8 @@ def run(ceph_cluster, **kw):
         asok_file = env["asok_file"]
         filesystem_id = env["filesystem_id"]
         peer_uuid = env["peer_uuid"]
+        nfs_name = env["nfs_name"]
+        nfs_servers = env["nfs_servers"]
 
         log.info("Starting background IOs for %s minutes", io_runtime)
         io_threads, stop_io_event = start_background_ios(
@@ -201,6 +204,19 @@ def run(ceph_cluster, **kw):
                     "Active MDS Nodes are: %s",
                     [mds.hostname for mds in active_mds_objects],
                 )
+                # Conf may place nfs on MDS nodes; rebooting an active MDS that
+                # also hosts Ganesha takes down the NFS server under hard
+                # mounts. Log co-location so hangs are attributable.
+                nfs_hostnames = [n.node.hostname for n in nfs_servers]
+                active_mds_hostnames = [mds.hostname for mds in active_mds_objects]
+                colocated = sorted(set(nfs_hostnames) & set(active_mds_hostnames))
+                log.info(
+                    "NFS Ganesha host(s)=%s; active MDS host(s)=%s; "
+                    "co-located reboot risk=%s",
+                    nfs_hostnames,
+                    active_mds_hostnames,
+                    colocated or "none",
+                )
 
                 if not active_mds_objects:
                     log.error("No active MDS nodes found")
@@ -275,7 +291,7 @@ def run(ceph_cluster, **kw):
                         result = run_node_reboot(fs_util, mds_objs)
                     elif test_type == "mds_redeploy":
                         log.info("Running MDS redeploy on %s cluster", label)
-                        result = run_daemon_redeploy(
+                        result, _ = run_daemon_redeploy(
                             client,
                             "mds",
                             ceph_cluster_dict,
@@ -325,6 +341,17 @@ def run(ceph_cluster, **kw):
                 ):
                     log.error("Target cluster is not healthy after %s", test_name)
                     return 1
+                # After host/daemon disruption: record whether nfs.<name> is
+                # still running before mount touch (distinguishes slow/missing
+                # Ganesha recovery from a client-only hang).
+                collect_nfs_debug_snapshot(
+                    cephfs_common_utils,
+                    source_clients[0],
+                    nfs_name,
+                    nfs_servers,
+                    reason=f"after {test_name} before mount check",
+                    dump_output=True,
+                )
 
             log.info("Verifying IO threads are still running after %s", test_name)
             for idx, t in enumerate(io_threads):
@@ -338,6 +365,16 @@ def run(ceph_cluster, **kw):
                 source_clients[0], mounting_dirs, 120
             ):
                 log.error("Mount points are hung after %s", test_name)
+                # Full container dump on hang (NFS often fails first when the
+                # rebooted MDS host also ran Ganesha).
+                collect_nfs_debug_snapshot(
+                    cephfs_common_utils,
+                    source_clients[0],
+                    nfs_name,
+                    nfs_servers,
+                    reason=f"mount hung after {test_name}",
+                    dump_output=True,
+                )
                 return 1
 
             CephfsMirroringUtils.wait_for_daemon_running(

@@ -369,6 +369,96 @@ class CephfsMirroringUtils(object):
         return 1
 
     @staticmethod
+    def wait_for_daemon_on_hosts(
+        client,
+        daemon_type,
+        expected_hostnames,
+        context,
+        timeout=120,
+        interval=5,
+    ):
+        """Wait for a running orch daemon on one of the expected hosts.
+
+        Use after placement moves (e.g. cephfs-mirror redeploy). A plain
+        ``orch ps | grep`` can match a lingering daemon on the old host and
+        falsely report recovery before the new host is ready.
+
+        Args:
+            client: Client used for ``ceph orch ps``
+            daemon_type: Orch daemon type (e.g. ``cephfs-mirror``)
+            expected_hostnames: Hostnames from the new placement
+            context: Operation label for logs
+            timeout: Max seconds to wait
+            interval: Sleep between polls
+
+        Returns:
+            int: 0 if a running daemon appears on an expected host, 1 on timeout
+        """
+        expected = {h for h in (expected_hostnames or []) if h}
+        if not expected:
+            log.warning(
+                "No expected hosts for %s after %s; using generic recovery wait",
+                daemon_type,
+                context,
+            )
+            return CephfsMirroringUtils.wait_for_daemon_recovery(
+                client, daemon_type, context, timeout=timeout, interval=interval
+            )
+
+        log.info(
+            "Waiting for running %s on host(s) %s after %s",
+            daemon_type,
+            sorted(expected),
+            context,
+        )
+        end_time = time.time() + timeout
+        while time.time() < end_time:
+            out, _ = client.exec_command(
+                sudo=True,
+                cmd=f"ceph orch ps --daemon_type={daemon_type} --format json",
+                check_ec=False,
+            )
+            try:
+                data = json.loads(out) if out and str(out).strip() else []
+            except json.JSONDecodeError:
+                data = []
+            matched = []
+            for daemon in data:
+                host = daemon.get("hostname")
+                status_desc = (daemon.get("status_desc") or "").lower()
+                status = daemon.get("status")
+                is_running = status_desc == "running" or status == 1
+                if host in expected and is_running:
+                    matched.append(daemon.get("daemon_name") or host)
+            if matched:
+                log.info(
+                    "%s running on expected host(s) after %s: %s",
+                    daemon_type,
+                    context,
+                    matched,
+                )
+                return 0
+            log.info(
+                "Still waiting for %s on %s after %s; orch view=%s",
+                daemon_type,
+                sorted(expected),
+                context,
+                [
+                    (d.get("hostname"), d.get("status_desc"), d.get("status"))
+                    for d in data
+                ],
+            )
+            time.sleep(interval)
+        log.error(
+            "%s did not become running on %s after %s within %ss",
+            daemon_type,
+            sorted(expected),
+            context,
+            timeout,
+        )
+        return 1
+
+    @staticmethod
     @retry(Exception, tries=20, delay=15, backoff=1)
     def wait_for_daemon_running(client, cephfs_mirror_nodes, ceph_cluster=None):
         """Wait for cephfs-mirror daemon to be running via podman ps on mirror nodes.
@@ -1817,7 +1907,6 @@ class CephfsMirroringUtils(object):
         except Exception as e:
             log.error(f"Error destroying CephFS mirroring setup: {e}")
 
-    @retry(Exception, tries=10, delay=15, backoff=1)
     def add_files_and_validate(
         self,
         source_clients,
@@ -1830,6 +1919,9 @@ class CephfsMirroringUtils(object):
         file_name_prefix,
         snap_count,
     ):
+        # No outer @retry: snap mkdir must run once. Sync wait already retries
+        # inside validate_snapshot_sync_status; wrapping this whole helper
+        # re-ran mkdir and caused File exists on HA 4-node (Run 7 #19).
         log.info("Add files into the path and create snapshot on each path")
 
         snap1 = f"snap_k1_{file_name_prefix}"

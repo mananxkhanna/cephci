@@ -54,7 +54,7 @@ def run(ceph_cluster, **kw):
             cmd=f"ceph orch apply mds {fs_name} --placement='3 {hosts}'",
             check_ec=False,
         )
-        client1.exec_command(sudo=True, cmd=f"ceph fs set {fs_name} max_mds 2")
+        fs_util.set_max_mds(client1, fs_name, 2)
         fuse_mount_dir = "/mnt/fuse_" + "".join(
             secrets.choice(string.ascii_uppercase + string.digits) for i in range(5)
         )
@@ -77,7 +77,7 @@ def run(ceph_cluster, **kw):
         )
 
         log.info("set allow_standby_replay to true ")
-        client1.exec_command(sudo=True, cmd=f"ceph fs set {fs_name} max_mds 1")
+        fs_util.set_max_mds(client1, fs_name, 1)
         validate_metadata_fs_status(client1, fs_name)
 
         log.info("Scenario 2: Validate standby replay MDS and check metadata")

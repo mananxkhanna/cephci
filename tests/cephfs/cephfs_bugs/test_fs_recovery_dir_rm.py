@@ -274,6 +274,12 @@ def run(ceph_cluster, **kw):
 
     Clean-up: Umount and Delete Subvolumes
     """
+    fs_util = None
+    client1 = None
+    setup_params = None
+    default_fs = None
+    sv_list = []
+    mnt_details = {}
     try:
         fs_util = FsUtils(ceph_cluster)
         fs_recovery = FSRecovery(ceph_cluster)
@@ -334,17 +340,26 @@ def run(ceph_cluster, **kw):
         return 1
     finally:
         log.info("Clean Up in progess")
-        for sv_name in mnt_details:
-            for mnt_type in mnt_details[sv_name]:
-                mnt_pt = mnt_details[sv_name][mnt_type]
-                client1.exec_command(sudo=True, cmd=f"umount {mnt_pt}")
-        client1.exec_command(
-            sudo=True,
-            cmd=f"ceph nfs cluster delete {setup_params['nfs_name']}",
-            check_ec=False,
-        )
-        for sv in sv_list:
-            fs_util.remove_subvolume(client1, **sv, validate=False, check_ec=False)
-        fs_util.remove_subvolumegroup(
-            client1, default_fs, "subvolgroup_1", validate=True
-        )
+        if client1 and mnt_details:
+            for sv_name in mnt_details:
+                for mnt_type in mnt_details[sv_name]:
+                    mnt_pt = mnt_details[sv_name][mnt_type]
+                    client1.exec_command(
+                        sudo=True, cmd=f"umount {mnt_pt}", check_ec=False
+                    )
+        if setup_params and client1 and fs_util:
+            # Cluster delete alone can leave an orphaned ganesha as
+            # CEPHADM_STRAY_DAEMON; scrub after delete (defense in depth).
+            client1.exec_command(
+                sudo=True,
+                cmd=f"ceph nfs cluster delete {setup_params['nfs_name']}",
+                check_ec=False,
+            )
+            fs_util.cleanup_nfs_leftovers(client1)
+        if client1 and fs_util:
+            for sv in sv_list:
+                fs_util.remove_subvolume(client1, **sv, validate=False, check_ec=False)
+            if default_fs:
+                fs_util.remove_subvolumegroup(
+                    client1, default_fs, "subvolgroup_1", validate=True
+                )

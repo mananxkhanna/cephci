@@ -213,6 +213,7 @@ def run(ceph_cluster, **kw):
                 )
                 snap_sync_id_before.append(sync_id)
 
+            redeploy_hosts = []
             try:
                 all_mirror_nodes = [mn.node for mn in cephfs_mirror_nodes]
                 active_mirror_nodes = get_active_daemon_nodes(
@@ -261,7 +262,7 @@ def run(ceph_cluster, **kw):
                     result = run_node_reboot(fs_util_v1_ceph1, active_mirror_nodes)
                 elif test_type == "mirror_redeploy":
                     log.info("Running cephfs-mirror redeploy test")
-                    result = run_daemon_redeploy(
+                    result, redeploy_hosts = run_daemon_redeploy(
                         source_clients[0],
                         "cephfs-mirror",
                         ceph_cluster_dict,
@@ -274,7 +275,19 @@ def run(ceph_cluster, **kw):
 
                 if result != 0:
                     return 1
-                if CephfsMirroringUtils.wait_for_daemon_recovery(
+                # After placement move, require a running daemon on the *new*
+                # host(s). Generic grep recovery can match the old host and
+                # race ahead of asok on the new placement.
+                if test_type == "mirror_redeploy" and redeploy_hosts:
+                    if CephfsMirroringUtils.wait_for_daemon_on_hosts(
+                        source_clients[0],
+                        "cephfs-mirror",
+                        redeploy_hosts,
+                        test_name,
+                        timeout=recovery_timeout,
+                    ):
+                        return 1
+                elif CephfsMirroringUtils.wait_for_daemon_recovery(
                     source_clients[0],
                     "cephfs-mirror",
                     test_name,
@@ -309,10 +322,27 @@ def run(ceph_cluster, **kw):
                 log.info(
                     "Refetching asok_file after %s (daemon was restarted)", test_name
                 )
+                # Prefer nodes from the new placement after redeploy so asok
+                # is not sought only on a lingering old mirror host.
+                asok_nodes = cephfs_mirror_nodes
+                if test_type == "mirror_redeploy" and redeploy_hosts:
+                    resolved = []
+                    for host in redeploy_hosts:
+                        node = ceph_cluster_dict.get("ceph1").get_node_by_hostname(host)
+                        if node:
+                            resolved.extend(node.get_ceph_objects())
+                    if resolved:
+                        asok_nodes = resolved
+                        cephfs_mirror_nodes = resolved
+                        log.info(
+                            "Using redeploy placement hosts for asok: %s",
+                            redeploy_hosts,
+                        )
+
                 # Wait for daemon to be fully running (retries up to ~5 min)
                 CephfsMirroringUtils.wait_for_daemon_running(
                     source_clients[0],
-                    cephfs_mirror_nodes,
+                    asok_nodes,
                     ceph_cluster=ceph_cluster_dict.get("ceph1"),
                 )
                 # Refetch daemon_name in case it changed (especially for redeploy)
@@ -325,6 +355,26 @@ def run(ceph_cluster, **kw):
                 ):
                     log.error("No cephfs-mirror daemons found after %s", test_name)
                     return 1
+                if test_type == "mirror_redeploy" and redeploy_hosts:
+                    # Keep names whose hostname is in the new placement
+                    # (format: cephfs-mirror.<hostname>.<id>).
+                    filtered = []
+                    for name in daemon_name:
+                        for host in redeploy_hosts:
+                            if name.startswith(f"cephfs-mirror.{host}."):
+                                filtered.append(name)
+                                break
+                    if filtered:
+                        daemon_name = filtered
+                        log.info("Daemon names on redeploy hosts: %s", daemon_name)
+                    else:
+                        log.error(
+                            "No cephfs-mirror daemon names on redeploy hosts %s "
+                            "(orch names=%s)",
+                            redeploy_hosts,
+                            daemon_name,
+                        )
+                        return 1
                 try:
                     hostname = daemon_name[0].split(".")[1]
                 except (IndexError, AttributeError) as e:
@@ -334,6 +384,11 @@ def run(ceph_cluster, **kw):
                         e,
                     )
                     return 1
+                # Hostname may contain dots only in rare cases; for standard
+                # inventory names the second field is the full hostname when
+                # joined incorrectly — rebuild from placement when redeploying.
+                if test_type == "mirror_redeploy" and redeploy_hosts:
+                    hostname = redeploy_hosts[0]
                 mirror_node = ceph_cluster_dict.get("ceph1").get_node_by_hostname(
                     hostname
                 )

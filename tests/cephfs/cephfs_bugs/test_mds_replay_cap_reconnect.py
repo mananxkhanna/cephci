@@ -184,7 +184,7 @@ def run(ceph_cluster, **kw):
         except Exception:
             original_max_mds = None
         log.info("Setting max_mds=1 for %s (was %s)", default_fs, original_max_mds)
-        client1.exec_command(sudo=True, cmd=f"ceph fs set {default_fs} max_mds 1")
+        fs_util.set_max_mds(client1, default_fs, 1)
         retry_mds_status = retry(CommandFailed, tries=12, delay=15)(
             fs_util.get_mds_status
         )
@@ -410,12 +410,10 @@ def run(ceph_cluster, **kw):
                         cmd=f"ceph config set mds {key} {value}",
                         check_ec=False,
                     )
-        if client1 and default_fs and original_max_mds is not None:
+        if fs_util and client1 and default_fs and original_max_mds is not None:
             try:
-                client1.exec_command(
-                    sudo=True,
-                    cmd=f"ceph fs set {default_fs} max_mds {original_max_mds}",
-                    check_ec=False,
+                fs_util.set_max_mds(
+                    client1, default_fs, original_max_mds, check_ec=False
                 )
             except Exception:
                 pass

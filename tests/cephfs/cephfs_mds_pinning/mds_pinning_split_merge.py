@@ -229,18 +229,28 @@ def run(ceph_cluster, **kw):
 
             log.info("Execution of Test case 11233 ended:")
             log.info("Results:")
-            log.info(node1_before_io)
-            log.info(node1_after_del)
-            log.info(node1_after_io)
-            log.info("Test case %s Passed" % (tc))
+            log.info("subtree paths before_io:\n%s", node1_before_io)
+            log.info("subtree paths after_io:\n%s", node1_after_io)
+            log.info("subtree paths after_del:\n%s", node1_after_del)
 
-            if node1_before_io != node1_after_io and node1_after_io != node1_after_del:
-                log.info(node1_before_io)
-                log.info(node1_after_del)
-                log.info(node1_after_io)
-                log.info("Test case %s Passed" % (tc))
-            else:
+            # Expect subtree path dump to change under IO, then change again
+            # after cleanup (e.g. /dir appears then goes away). Same rule as
+            # before — only the logging is fixed so a miss is not silent.
+            if not (
+                node1_before_io != node1_after_io and node1_after_io != node1_after_del
+            ):
+                log.error(
+                    "Subtree path dumps did not change as expected "
+                    "(need before_io != after_io and after_io != after_del). "
+                    "Often after_io is missing path /dir when split did not "
+                    "show on the sampled MDS."
+                )
+                log.error("before_io:\n%s", node1_before_io)
+                log.error("after_io:\n%s", node1_after_io)
+                log.error("after_del:\n%s", node1_after_del)
                 return 1
+
+            log.info("Test case %s Passed" % (tc))
 
             if client3[0].pkg_type != "deb" and client4[0].pkg_type != "deb":
                 rc_client = fs_util.client_clean_up(
@@ -263,6 +273,11 @@ def run(ceph_cluster, **kw):
             if rc_client == 0 and rc_mds == 0:
                 log.info("Cleaning up successfull")
             else:
+                log.error(
+                    "Cleanup failed after subtree check " "(rc_client=%s, rc_mds=%s)",
+                    rc_client,
+                    rc_mds,
+                )
                 return 1
         print("Script execution time:------")
         stop = timeit.default_timer()

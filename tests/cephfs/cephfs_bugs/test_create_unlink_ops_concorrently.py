@@ -25,6 +25,9 @@ def run(ceph_cluster, **kw):
     4. ceph fs subvolumegroup rm <vol_name> <group_name>
     """
 
+    fs_util_v1 = None
+    clients = None
+    nfs_name = None
     try:
         tc = "CEPH-83575762"
         log.info(f"Running cephfs {tc} test case")
@@ -117,6 +120,8 @@ def run(ceph_cluster, **kw):
         nfs_servers = ceph_cluster.get_ceph_objects("nfs")
         nfs_server = nfs_servers[0].node.hostname
         clients[0].exec_command(sudo=True, cmd="ceph mgr module enable nfs")
+        # Create is local to this test; finally must delete + scrub strays
+        # so later max_mds callers are not blocked by CEPHADM_STRAY_DAEMON.
         fs_util_v1.create_nfs(
             clients[0],
             nfs_cluster_name=nfs_name,
@@ -184,3 +189,11 @@ def run(ceph_cluster, **kw):
         fs_util_v1.remove_subvolumegroup(
             clients[0], default_fs, subvolume_group_name, force=True
         )
+        if fs_util_v1 and clients and nfs_name:
+            try:
+                fs_util_v1.remove_nfs_cluster(
+                    clients[0], nfs_name, validate=False, check_ec=False
+                )
+            except Exception as exc:
+                log.warning("NFS cluster delete during cleanup: %s", exc)
+            fs_util_v1.cleanup_nfs_leftovers(clients[0])

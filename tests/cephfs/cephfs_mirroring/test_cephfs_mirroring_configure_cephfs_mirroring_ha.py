@@ -239,13 +239,15 @@ def run(ceph_cluster, **kw):
             )
 
         synced_snapshots = []
-        # Connectivity check keys by the host where the asok was found (HA may
-        # resolve to a peer), not by the inventory node used for the lookup.
-        asok_path1 = next(iter(asok_file1.values()))[1]
-        asok_path2 = next(iter(asok_file2.values()))[1]
+        # Connectivity check returns {hostname: [owning_node, asok_path]} for the
+        # host where the socket was found (may differ from inventory order). Run
+        # peer-status on that owning node with its path — not on mirror_node[i]
+        # with only the path (Run 7: ENOENT on wrong host).
+        asok_node1, asok_path1 = next(iter(asok_file1.values()))
+        asok_node2, asok_path2 = next(iter(asok_file2.values()))
         validate_synced_snaps_on_mirror_node1 = (
             fs_mirroring_utils.extract_synced_snapshots(
-                cephfs_mirror_node[0],
+                asok_node1,
                 source_fs,
                 fsid,
                 asok_path1,
@@ -254,14 +256,14 @@ def run(ceph_cluster, **kw):
             )
         )
         log.info(
-            f"Synced directory found on {cephfs_mirror_node[0].node.hostname} is"
+            f"Synced directory found on {getattr(getattr(asok_node1, 'node', asok_node1), 'hostname', asok_node1)} is"
             f" {validate_synced_snaps_on_mirror_node1}"
         )
         synced_snapshots.append(validate_synced_snaps_on_mirror_node1)
 
         validate_synced_snaps_on_mirror_node2 = (
             fs_mirroring_utils.extract_synced_snapshots(
-                cephfs_mirror_node[1],
+                asok_node2,
                 source_fs,
                 fsid,
                 asok_path2,
@@ -270,7 +272,7 @@ def run(ceph_cluster, **kw):
             )
         )
         log.info(
-            f"Synced directory found on {cephfs_mirror_node[1].node.hostname} is "
+            f"Synced directory found on {getattr(getattr(asok_node2, 'node', asok_node2), 'hostname', asok_node2)} is "
             f"{validate_synced_snaps_on_mirror_node2}"
         )
         synced_snapshots.append(validate_synced_snaps_on_mirror_node2)

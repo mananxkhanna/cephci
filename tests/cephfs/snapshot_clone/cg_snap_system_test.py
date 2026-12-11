@@ -17,6 +17,25 @@ log = Log(__name__)
 global cg_test_io_status
 
 
+def _capture_quiesce_failure_diags(client, iteration, qs_id_val, exc):
+    """
+    TEMPORARY (issue debug only): extra cluster dump on quiesce failure to
+    correlate EPIPE / rank-0 laggy replace. Suite pretest enables MDS file
+    logs; Jenkins collect-ceph-logs gathers /var/log/ceph. Remove this dump
+    block once the stall RCA is done.
+    """
+    log.error("Quiesce failed on iteration %s qs_id=%s: %s", iteration, qs_id_val, exc)
+    dump_out, _ = client.exec_command(
+        sudo=True,
+        cmd=(
+            "ceph fs status;ceph health detail;"
+            "ceph orch ps --daemon_type mds;ceph crash ls-new"
+        ),
+        check_ec=False,
+    )
+    log.error("Post-quiesce-failure cluster state: %s", dump_out)
+
+
 def run(ceph_cluster, **kw):
     """
     Workflows Covered :
@@ -392,9 +411,13 @@ def cg_scale(cg_test_params):
         )
         qs_id_val = f"cg_scale_{rand_str}"
         log.info(f"Quiesce the set {qs_set}")
-        cg_snap_util.cg_quiesce(
-            client, qs_set, qs_id=qs_id_val, timeout=600, expiration=600
-        )
+        try:
+            cg_snap_util.cg_quiesce(
+                client, qs_set, qs_id=qs_id_val, timeout=600, expiration=600
+            )
+        except Exception as quiesce_ex:
+            _capture_quiesce_failure_diags(client, i, qs_id_val, quiesce_ex)
+            raise
 
         time.sleep(30)
         log.info("Perform snapshot creation on all members")
@@ -649,9 +672,13 @@ def cg_stress(cg_test_params):
             log.info(f"Ceph fs status and fs dump output : {out}")
 
             log.info(f"Quiesce the set {qs_set}")
-            cg_snap_util.cg_quiesce(
-                client, qs_set, qs_id=qs_id_val, timeout=600, expiration=600
-            )
+            try:
+                cg_snap_util.cg_quiesce(
+                    client, qs_set, qs_id=qs_id_val, timeout=600, expiration=600
+                )
+            except Exception as quiesce_ex:
+                _capture_quiesce_failure_diags(client, i, qs_id_val, quiesce_ex)
+                raise
 
             time.sleep(30)
             log.info(f"Query quiesce set {qs_id_val}")
@@ -697,23 +724,11 @@ def cg_stress(cg_test_params):
             log.info(f"Query quiesce set {qs_id_val}")
             cg_snap_util.get_qs_query(client, qs_id_val)
             log.info(f"Ceph fs status and fs dump output : {out}")
-            cmd = (
-                "ceph config set mds log_to_file true;ceph config set mds debug_mds 10;"
-            )
-            cmd += "ceph config set mds debug_mds_quiesce 10"
-            client.exec_command(
-                sudo=True,
-                cmd=cmd,
-                check_ec=False,
-            )
+            # Leave MDS log_to_file / debug levels to suite pretest
+            # (cephfs-enable-logs) and posttest (cephfs-disable-logs).
             log.info(f"Reset the quiesce set - {qs_set}")
             cg_snap_util.cg_quiesce_reset(
                 client, qs_id_val, qs_set, timeout=600, expiration=600
-            )
-            client.exec_command(
-                sudo=True,
-                cmd="ceph config set mds log_to_file false",
-                check_ec=False,
             )
             log.info(f"Query quiesce set {qs_id_val}")
             cg_snap_util.get_qs_query(client, qs_id_val)
@@ -761,22 +776,8 @@ def cg_stress(cg_test_params):
             log.info(f"Query quiesce set {qs_id_val}")
             out = cg_snap_util.get_qs_query(client, qs_id_val)
             log.info(out)
-            cmd = (
-                "ceph config set mds log_to_file true;ceph config set mds debug_mds 10;"
-            )
-            cmd += "ceph config set mds debug_mds_quiesce 10"
-            client.exec_command(
-                sudo=True,
-                cmd=cmd,
-                check_ec=False,
-            )
             log.info(f"Reset the quiesce set - {qs_set}")
             cg_snap_util.cg_quiesce_reset(client, qs_id_val, qs_set)
-            client.exec_command(
-                sudo=True,
-                cmd="ceph config set mds log_to_file false",
-                check_ec=False,
-            )
             log.info(f"Exclude a subvolume from quiesce set {qs_id_val}")
             qs_query_out = cg_snap_util.get_qs_query(client, qs_id_val)
             exclude_sv_name = random.choice(qs_set)

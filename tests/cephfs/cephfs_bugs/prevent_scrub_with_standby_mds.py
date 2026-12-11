@@ -67,7 +67,7 @@ def run(ceph_cluster, **kw):
                 sudo=True, cmd=f"mkdir {kernel_mounting_dir_1}/dir_kernel_{i}"
             )
         # set max_mad to 1
-        client1.exec_command(sudo=True, cmd="ceph fs set cephfs max_mds 1")
+        fs_util.set_max_mds(client1, "cephfs", 1)
         # set allow standby mds to true
         client1.exec_command(
             sudo=True, cmd="ceph fs set cephfs allow_standby_replay true"

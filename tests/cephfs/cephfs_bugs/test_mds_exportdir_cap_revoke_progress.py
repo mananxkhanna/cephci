@@ -228,7 +228,7 @@ def run(ceph_cluster, **kw):
             original_max_mds = None
 
         log.info("Setting max_mds=2 for export scenario")
-        client1.exec_command(sudo=True, cmd=f"ceph fs set {default_fs} max_mds 2")
+        fs_util.set_max_mds(client1, default_fs, 2)
         retry_mds = retry(CommandFailed, tries=12, delay=15)(fs_util.get_mds_status)
         retry_mds(client1, 2, vol_name=default_fs)
 
@@ -365,10 +365,8 @@ def run(ceph_cluster, **kw):
                     check_ec=False,
                 )
             if default_fs and original_max_mds is not None:
-                client1.exec_command(
-                    sudo=True,
-                    cmd=f"ceph fs set {default_fs} max_mds {original_max_mds}",
-                    check_ec=False,
+                fs_util.set_max_mds(
+                    client1, default_fs, original_max_mds, check_ec=False
                 )
             # unblock any blocklisted test clients
             client1.exec_command(

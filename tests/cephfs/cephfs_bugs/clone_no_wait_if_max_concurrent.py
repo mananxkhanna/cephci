@@ -360,6 +360,8 @@ def run(ceph_cluster, **kw):
     rmclone_list = []
     default_fs = None
     test_status = 0
+    fs_util = None
+    client1 = None
     try:
         fs_util = FsUtils(ceph_cluster)
         config = kw.get("config")
@@ -481,12 +483,15 @@ def run(ceph_cluster, **kw):
 
         log.info("Clean Up in progess")
 
-        if setup_params:
+        if setup_params and client1 and fs_util:
+            # Cluster delete alone can leave an orphaned ganesha as
+            # CEPHADM_STRAY_DAEMON; scrub after delete (defense in depth).
             client1.exec_command(
                 sudo=True,
                 cmd=f"ceph nfs cluster delete {setup_params['nfs_name']}",
                 check_ec=False,
             )
+            fs_util.cleanup_nfs_leftovers(client1)
         for sv_snap in snap_list:
             fs_util.remove_snapshot(client1, **sv_snap, validate=False, check_ec=False)
         for sv in sv_list:

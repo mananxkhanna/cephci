@@ -15,6 +15,14 @@ log = Log(__name__)
 
 
 def run(ceph_cluster, **kw):
+    # Init cleanup locals before try so early failure (e.g. max_mds EPERM)
+    # cannot UnboundLocalError in finally (Run 7 #7 secondary).
+    monitor_thread = None
+    client1 = None
+    fs_util = None
+    fs_name = "cephfs_max_commit_size"
+    fuse_mount_dir = None
+    default_commit_size = None
     try:
         """
         CEPH-83600107 - Adjust mds_dir_max_commit_size to lower size and validate the MDS States
@@ -35,7 +43,6 @@ def run(ceph_cluster, **kw):
         fs_util.prepare_clients(clients, build)
         fs_util.auth_list(clients)
         client1 = clients[0]
-        fs_name = "cephfs_max_commit_size"
         fs_util.create_fs(client1, fs_name)
         mds_nodes = ceph_cluster.get_nodes("mds")
         host_list = [node.hostname for node in mds_nodes]
@@ -45,7 +52,7 @@ def run(ceph_cluster, **kw):
             cmd=f"ceph orch apply mds {fs_name} --placement='3 {hosts}'",
             check_ec=False,
         )
-        client1.exec_command(sudo=True, cmd=f"ceph fs set {fs_name} max_mds 1")
+        fs_util.set_max_mds(client1, fs_name, 1)
         default_commit_size, rc = client1.exec_command(
             sudo=True, cmd="ceph config get mds mds_dir_max_commit_size"
         )
@@ -106,17 +113,29 @@ def run(ceph_cluster, **kw):
         log.error(traceback.format_exc())
         return 1
     finally:
-        monitor_thread.do_run = False
-        monitor_thread.join(timeout=30)
-        client1.exec_command(sudo=True, cmd=f"umount {fuse_mount_dir}", check_ec=False)
-        client1.exec_command(
-            sudo=True,
-            cmd=f"ceph config set mds mds_dir_max_commit_size {default_commit_size}",
-        )
-        client1.exec_command(
-            sudo=True, cmd="ceph config set mon mon_allow_pool_delete true"
-        )
-        fs_util.remove_fs(client1, fs_name)
+        if monitor_thread is not None:
+            monitor_thread.do_run = False
+            monitor_thread.join(timeout=30)
+        if client1 and fuse_mount_dir:
+            client1.exec_command(
+                sudo=True, cmd=f"umount {fuse_mount_dir}", check_ec=False
+            )
+        if client1 and default_commit_size is not None:
+            client1.exec_command(
+                sudo=True,
+                cmd=(
+                    f"ceph config set mds mds_dir_max_commit_size "
+                    f"{default_commit_size}"
+                ),
+                check_ec=False,
+            )
+        if client1 and fs_util:
+            client1.exec_command(
+                sudo=True,
+                cmd="ceph config set mon mon_allow_pool_delete true",
+                check_ec=False,
+            )
+            fs_util.remove_fs(client1, fs_name)
 
 
 def monitor_mds_state(client1, fs_name, interval=5, max_consecutive_failures=5):

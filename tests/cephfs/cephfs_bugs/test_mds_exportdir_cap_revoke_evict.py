@@ -156,7 +156,7 @@ def run(ceph_cluster, **kw):
             original_max_mds = json.loads(out).get("mdsmap", {}).get("max_mds")
         except Exception:
             original_max_mds = None
-        _ceph(client1, f"ceph fs set {default_fs} max_mds 2")
+        fs_util.set_max_mds(client1, default_fs, 2)
         for _ in WaitUntil(timeout=120, interval=5):
             ranks = _active_by_rank(client1, default_fs)
             if 0 in ranks and 1 in ranks:
@@ -329,12 +329,8 @@ def run(ceph_cluster, **kw):
                 f"ceph fs set {default_fs} session_autoclose {saved_autoclose}",
                 check_ec=False,
             )
-        if client1 and default_fs and original_max_mds is not None:
-            _ceph(
-                client1,
-                f"ceph fs set {default_fs} max_mds {original_max_mds}",
-                check_ec=False,
-            )
+        if fs_util and client1 and default_fs and original_max_mds is not None:
+            fs_util.set_max_mds(client1, default_fs, original_max_mds, check_ec=False)
         if fs_util and client1 and mount:
             try:
                 fs_util.client_clean_up(

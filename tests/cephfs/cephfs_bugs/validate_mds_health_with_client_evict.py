@@ -56,7 +56,7 @@ def run(ceph_cluster, **kw):
             cmd=f"ceph orch apply mds {fs_name} --placement='3 {hosts}'",
             check_ec=False,
         )
-        client1.exec_command(sudo=True, cmd=f"ceph fs set {fs_name} max_mds 1")
+        fs_util.set_max_mds(client1, fs_name, 1)
         fuse_mount_dir = "/mnt/fuse_" + "".join(
             secrets.choice(string.ascii_uppercase + string.digits) for i in range(5)
         )

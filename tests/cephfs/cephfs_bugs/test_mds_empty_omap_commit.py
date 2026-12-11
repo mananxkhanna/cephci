@@ -65,7 +65,7 @@ def run(ceph_cluster, **kw):
         client1.exec_command(sudo=True, cmd="ceph crash archive-all", check_ec=False)
 
         log.info("Setting max_mds=2 for %s", default_fs)
-        client1.exec_command(sudo=True, cmd=f"ceph fs set {default_fs} max_mds 2")
+        fs_util.set_max_mds(client1, default_fs, 2)
         retry_mds_status = retry(CommandFailed, tries=10, delay=30)(
             fs_util.get_mds_status
         )

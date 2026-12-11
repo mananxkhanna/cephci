@@ -279,11 +279,21 @@ class XfsTestSetup:
             if len_not_run_test > 0:
                 log.info("Detailed Summary of Not Run test %s:", mount_type)
                 log.info("-----------------------------------")
+                # Best-effort only: empty .notrun files make grep exit 1 with no
+                # output; that must not fail the suite (Run 7 #26 false red).
                 out, _ = self.client.exec_command(
                     sudo=True,
                     cmd="cd /root/xfstests-dev && grep -r '' results/generic/*.notrun",
+                    check_ec=False,
                 )
-                log.info(out)
+                if out and out.strip():
+                    log.info(out)
+                else:
+                    log.info(
+                        "No proper reason was logged for the skipped run "
+                        "(grep found nothing — the .notrun file was empty)."
+                    )
+                log.info("Skipped tests: %s", not_run_tests.strip())
 
             if len_failed_test > 0:
                 log.info("Detailed Summary of Failed test %s:", mount_type)
@@ -291,8 +301,16 @@ class XfsTestSetup:
                 out, _ = self.client.exec_command(
                     sudo=True,
                     cmd="cd /root/xfstests-dev && grep -r '' results/generic/*.out.bad",
+                    check_ec=False,
                 )
-                log.info(out)
+                if out and out.strip():
+                    log.info(out)
+                else:
+                    log.info(
+                        "No proper reason was logged for the failed run "
+                        "(grep found nothing — the .out.bad file was empty)."
+                    )
+                log.info("Failed tests: %s", failed_tests.strip())
 
         except Exception as e:
             log.error("Failed to run xfstests: {}".format(e))

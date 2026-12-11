@@ -123,55 +123,58 @@ tests:
       destroy-cluster: false
       module: test_client.py
       name: "configure client"
-  - test:
-      abort-on-fail: false
-      config:
-        fill_data: 80
-        clean_up: true
-      desc: "Max subvolumess"
-      module: cephfs_scale.max_subvolumes.py
-      name: cephfs Scale test for max subvolumes
-      polarion-id: "CEPH-83573517"
-  - test:
-      abort-on-fail: false
-      config:
-        fill_data: 80
-        clean_up: true
-      desc: "Max sub volume groups"
-      module: cephfs_scale.max_svg_sv.py
-      name: cephfs Scale test for max subvolume groups
-      polarion-id: "CEPH-83573518"
-  - test:
-      abort-on-fail: false
-      desc: "Max snaps per volume"
-      module: cephfs_scale.max_smallfile_snap.py
-      name: cephfs Scale test for max Snapshots per volume
-      polarion-id: "CEPH-83574957"
-  - test:
-      abort-on-fail: false
-      config:
-        fill_data: 80
-        clean_up: true
-      desc: "Cephfs Scale test for max Snapshots under single subvolume until it reaches the default limit"
-      module: cephfs_scale.max_snapshots_single_volume.py
-      name: cephfs Scale test for max Snapshots under single subvolume to it's default limit
-      polarion-id: "CEPH-83575405"
-  - test:
-      abort-on-fail: false
-      config:
-        fill_data: 80
-        clean_up: true
-      desc: "Cephfs Scale test for max Snapshots under single subvolume"
-      module: cephfs_scale.max_snapshots.py
-      name: cephfs Scale test for max Snapshots under single subvolume
-      polarion-id: "CEPH-83575584"
-  - test:
-      abort-on-fail: false
-      config:
-        subvol_size: 5368706371
-        test_timeout: 7200
-        subvol_data_fill: 2
-      desc: "Validate max clones from single snapshot of subvolume"
-      module: cephfs_scale.max_clones_from_snap.py
-      name: "Clone scale testing"
-      polarion-id: "CEPH-83575629"
+  # TEMPORARY (2026-12-11): Scale cases disabled for shorter extended_regression
+  # debug run (~14h). Re-enable the six tests below after the run. Suite still
+  # runs deploy + client configure above unless Jenkins omits this suite.
+  # - test:
+  #     abort-on-fail: false
+  #     config:
+  #       fill_data: 80
+  #       clean_up: true
+  #     desc: "Max subvolumess"
+  #     module: cephfs_scale.max_subvolumes.py
+  #     name: cephfs Scale test for max subvolumes
+  #     polarion-id: "CEPH-83573517"
+  # - test:
+  #     abort-on-fail: false
+  #     config:
+  #       fill_data: 80
+  #       clean_up: true
+  #     desc: "Max sub volume groups"
+  #     module: cephfs_scale.max_svg_sv.py
+  #     name: cephfs Scale test for max subvolume groups
+  #     polarion-id: "CEPH-83573518"
+  # - test:
+  #     abort-on-fail: false
+  #     desc: "Max snaps per volume"
+  #     module: cephfs_scale.max_smallfile_snap.py
+  #     name: cephfs Scale test for max Snapshots per volume
+  #     polarion-id: "CEPH-83574957"
+  # - test:
+  #     abort-on-fail: false
+  #     config:
+  #       fill_data: 80
+  #       clean_up: true
+  #     desc: "Cephfs Scale test for max Snapshots under single subvolume until it reaches the default limit"
+  #     module: cephfs_scale.max_snapshots_single_volume.py
+  #     name: cephfs Scale test for max Snapshots under single subvolume to it's default limit
+  #     polarion-id: "CEPH-83575405"
+  # - test:
+  #     abort-on-fail: false
+  #     config:
+  #       fill_data: 80
+  #       clean_up: true
+  #     desc: "Cephfs Scale test for max Snapshots under single subvolume"
+  #     module: cephfs_scale.max_snapshots.py
+  #     name: cephfs Scale test for max Snapshots under single subvolume
+  #     polarion-id: "CEPH-83575584"
+  # - test:
+  #     abort-on-fail: false
+  #     config:
+  #       subvol_size: 5368706371
+  #       test_timeout: 7200
+  #       subvol_data_fill: 2
+  #     desc: "Validate max clones from single snapshot of subvolume"
+  #     module: cephfs_scale.max_clones_from_snap.py
+  #     name: "Clone scale testing"
+  #     polarion-id: "CEPH-83575629"

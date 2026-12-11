@@ -29,6 +29,60 @@ from utility.retry import retry
 log = Log(__name__)
 
 REMOTE_IO_LOG_DIR = "/var/log/mirror_io_logs"
+
+
+def _mirroring_test_log_dir():
+    """Resolve the current CephCI test log directory for artifact copies."""
+    try:
+        return os.path.dirname(log.logger.handlers[0].baseFilename)
+    except Exception:
+        return "/tmp"
+
+
+def collect_nfs_debug_snapshot(
+    cephfs_common_utils,
+    client,
+    nfs_name,
+    nfs_servers,
+    reason,
+    dump_output=False,
+):
+    """
+    Capture NFS orch / cephadm / container evidence into the test log dir.
+
+    Why:
+    - After ``ceph nfs cluster create``, health may report
+      ``CEPHADM_STRAY_DAEMON`` for ``nfs-ganesha.nfs.<name>…`` while
+      ``ceph orch ps`` lists the managed daemon as ``nfs.<name>…``.
+      Suite ``/var/log/ceph`` tars alone do not explain that mismatch or
+      Ganesha state after host disruption.
+    - Active-MDS node reboot can co-locate with the NFS server host; a
+      snapshot at create and again after reboot / mount hang shows whether
+      ``nfs.<name>`` is still running and what cephadm/podman report.
+
+    Uses shared ``CephFSCommonUtils.nfs_debug_logs`` (orch ls, health detail,
+    orch ps JSON, cephadm logs, messages, optional podman logs).
+    """
+    log.info(
+        "NFS debug snapshot (%s): service=nfs.%s hosts=%s",
+        reason,
+        nfs_name,
+        [n.node.hostname for n in nfs_servers],
+    )
+    log_dir = _mirroring_test_log_dir()
+    try:
+        return cephfs_common_utils.nfs_debug_logs(
+            client,
+            nfs_name,
+            log_dir,
+            nfs_servers,
+            dump_output=dump_output,
+        )
+    except Exception as ex:
+        log.error("NFS debug snapshot failed (%s): %s", reason, ex)
+        return 1
+
+
 _SMALLFILE_OPS = [
     "create",
     "read",
@@ -432,7 +486,11 @@ def run_daemon_redeploy(
         process_name: If set, verify the process with wait_for_process after deploy
 
     Returns:
-        int: 0 if successful, 1 on error
+        tuple: (rc, deployed_hosts) where rc is 0 on success / skip, 1 on error,
+            and deployed_hosts is the placement host list used for apply (empty
+            when redeploy was skipped). Callers that move a daemon (e.g. mirror
+            redeploy) use deployed_hosts to wait for the new host rather than
+            any lingering daemon on the old host.
     """
     log.info("Getting current %s daemon hostnames", daemon_type)
     out, rc = client.exec_command(
@@ -455,17 +513,18 @@ def run_daemon_redeploy(
         )
     except json.JSONDecodeError as e:
         log.error("Failed to parse %s daemon information: %s", daemon_type, e)
-        return 1
+        return 1, []
 
     available_hosts = ceph_cluster_dict.get(cluster_key).get_nodes(role=node_role)
     if not available_hosts:
         log.warning("No %s nodes found in cluster", node_role)
-        return 0
+        return 0, []
 
     all_hostnames = {node.hostname for node in available_hosts}
     log.info("All available %s nodes: %s", node_role, list(all_hostnames))
 
     available_for_deploy = all_hostnames - current_hostnames
+    nodes_to_deploy = []
 
     if not available_for_deploy:
         log.warning(
@@ -506,7 +565,7 @@ def run_daemon_redeploy(
             else:
                 log.warning("%s deployment verification timeout", daemon_type)
 
-    return 0
+    return 0, nodes_to_deploy
 
 
 @retry(Exception, tries=5, delay=15, backoff=1)
@@ -819,6 +878,17 @@ def setup_mirroring_test_environment(
     else:
         log.error("NFS cluster process not found after creation")
 
+    # Baseline while Ganesha is first up: catch CEPHADM_STRAY_DAEMON /
+    # nfs vs nfs-ganesha naming before any MDS fault injection.
+    collect_nfs_debug_snapshot(
+        cephfs_common_utils,
+        source_client,
+        nfs_name,
+        source_nfs_servers,
+        reason="post-nfs-create baseline",
+        dump_output=True,
+    )
+
     nfs_export_name_1 = "/export_source_nfs_1_" + "".join(
         secrets.choice(string.digits) for _ in range(3)
     )
@@ -948,6 +1018,7 @@ def setup_mirroring_test_environment(
         "mounting_dirs": mounting_dirs,
         "full_subvolume_path": full_subvolume_path,
         "nfs_name": nfs_name,
+        "nfs_servers": source_nfs_servers,
         "nfs_export_map": nfs_export_map,
         "fsid": fsid,
         "daemon_name": daemon_name,

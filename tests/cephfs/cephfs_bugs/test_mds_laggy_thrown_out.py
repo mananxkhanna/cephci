@@ -49,6 +49,20 @@ def run(ceph_cluster, **kw):
         client1 = clients[0]
         fs_name = "cephfs_mds_laggy"
         file = "network_disconnect.sh"
+        # File logs + debug before the network cut so suite ceph_logs tars
+        # keep mon/MDS trails (defaults go to journald and are not collected).
+        daemons_value = {"mds": 10, "mon": 10}
+        if fs_util.enable_logs(client1, daemons_value):
+            raise CommandFailed(f"Failed to enable mds/mon file logs: {daemons_value}")
+        for beacon_key in (
+            "mds_beacon_grace",
+            "mds_beacon_interval",
+            "mds_beacon_mon_down_grace",
+        ):
+            out, _ = client1.exec_command(
+                sudo=True, cmd=f"ceph config get mds {beacon_key}"
+            )
+            log.info(f"{beacon_key}={out.strip()}")
         fs_util.create_fs(client1, fs_name)
         mds_nodes = ceph_cluster.get_nodes("mds")
         host_list = [node.hostname for node in mds_nodes]
@@ -58,7 +72,7 @@ def run(ceph_cluster, **kw):
             cmd=f"ceph orch apply mds {fs_name} --placement='5 {hosts}'",
             check_ec=False,
         )
-        client1.exec_command(sudo=True, cmd=f"ceph fs set {fs_name} max_mds 2")
+        fs_util.set_max_mds(client1, fs_name, 2)
         client1.exec_command(
             sudo=True, cmd=f"ceph fs set {fs_name} allow_standby_replay 1"
         )
@@ -169,6 +183,11 @@ def run(ceph_cluster, **kw):
             )
         if fs_util and client1 and fs_name:
             fs_util.remove_fs(client1, fs_name)
+        if fs_util and client1:
+            try:
+                fs_util.disable_logs(client1, daemons=["mds", "mon"])
+            except Exception as e:
+                log.error(f"Failed to disable mds/mon file logs: {e}")
         if standby_reply_mdss_objs and fs_util and client1:
             standby_node_obj = ceph_cluster.get_ceph_objects()
             for node in standby_node_obj:

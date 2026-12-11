@@ -1365,6 +1365,142 @@ class FsUtils(object):
                 raise CommandFailed(f"Deletion of nfs cluster : {nfscluster_ls} failed")
         return cmd_out, cmd_rc
 
+    def cleanup_nfs_leftovers(self, client):
+        """
+        Remove remaining NFS clusters and any CEPHADM NFS/ganesha stray daemons.
+
+        Leftover NFS (especially unmanaged ganesha) leaves CEPHADM_STRAY_DAEMON
+        HEALTH_WARN, which blocks `ceph fs set … max_mds` with EPERM.
+        """
+        log.info("Cleaning leftover NFS clusters and CEPHADM NFS stray daemons")
+        out, _ = client.exec_command(
+            sudo=True, cmd="ceph nfs cluster ls -f json", check_ec=False
+        )
+        clusters = []
+        if out and out.strip():
+            try:
+                parsed = json.loads(out)
+                if isinstance(parsed, list):
+                    clusters = parsed
+                elif isinstance(parsed, dict):
+                    clusters = list(parsed.keys())
+            except JSONDecodeError:
+                clusters = [line.strip() for line in out.splitlines() if line.strip()]
+        for name in clusters:
+            if not name:
+                continue
+            log.info("Deleting leftover NFS cluster %s", name)
+            client.exec_command(
+                sudo=True, cmd=f"ceph nfs cluster delete {name}", check_ec=False
+            )
+            client.exec_command(
+                sudo=True, cmd=f"ceph orch rm nfs.{name} --force", check_ec=False
+            )
+
+        health, _ = client.exec_command(
+            sudo=True, cmd="ceph health detail", check_ec=False
+        )
+        if not health or "stray daemon" not in health.lower():
+            return
+        try:
+            fsid = self.get_fsid(client)
+        except Exception as exc:
+            log.warning("Could not get fsid for stray NFS cleanup: %s", exc)
+            return
+
+        for match in re.finditer(
+            r"stray daemon\s+(\S+)\s+on host\s+(\S+)", health, flags=re.IGNORECASE
+        ):
+            daemon = match.group(1).rstrip(",")
+            host = match.group(2).rstrip(",")
+            if "nfs" not in daemon.lower() and "ganesha" not in daemon.lower():
+                continue
+            names = [daemon]
+            if daemon.startswith("nfs-ganesha."):
+                names.append(daemon[len("nfs-ganesha.") :])
+            try:
+                node = self.ceph_cluster.get_node_by_hostname(host)
+            except Exception:
+                log.warning("No cluster node for stray NFS host %s (%s)", host, daemon)
+                continue
+            for name in names:
+                log.info("Removing stray NFS daemon %s on %s", name, host)
+                node.exec_command(
+                    sudo=True,
+                    cmd=f"cephadm rm-daemon --name {name} --fsid {fsid} --force",
+                    check_ec=False,
+                )
+
+    def set_max_mds(self, client, fs_name, max_mds, wait_time=300, **kwargs):
+        """
+        Set fs max_mds after clearing leftover NFS/stray and waiting for HEALTH_OK.
+
+        Ceph refuses max_mds under any health warning (EPERM). Do not use
+        --yes-i-really-mean-it here; clear the cause and wait instead.
+        """
+        check_ec = kwargs.get("check_ec", True)
+        self.log_ceph_health_before_max_mds(
+            client, context=f"{fs_name} max_mds={max_mds}"
+        )
+        health, _ = client.exec_command(
+            sudo=True, cmd="ceph health detail", check_ec=False
+        )
+        log.info(
+            "ceph health detail before max_mds=%s on %s:\n%s",
+            max_mds,
+            fs_name,
+            health,
+        )
+        if health and (
+            "STRAY" in health
+            or "nfs-ganesha" in health.lower()
+            or "HEALTH_WARN" in health
+            or "HEALTH_ERR" in health
+        ):
+            self.cleanup_nfs_leftovers(client)
+
+        end_time = datetime.datetime.now() + datetime.timedelta(seconds=wait_time)
+        while datetime.datetime.now() < end_time:
+            out, _ = client.exec_command(sudo=True, cmd="ceph health", check_ec=False)
+            if "HEALTH_OK" in (out or ""):
+                break
+            detail, _ = client.exec_command(
+                sudo=True, cmd="ceph health detail", check_ec=False
+            )
+            log.warning(
+                "Waiting for HEALTH_OK before max_mds on %s; current:\n%s",
+                fs_name,
+                detail,
+            )
+            if detail and (
+                "STRAY" in detail
+                or "nfs-ganesha" in detail.lower()
+                or "nfs." in detail.lower()
+            ):
+                self.cleanup_nfs_leftovers(client)
+            time.sleep(10)
+        else:
+            detail, _ = client.exec_command(
+                sudo=True, cmd="ceph health detail", check_ec=False
+            )
+            log.error(
+                "HEALTH_OK not reached before max_mds=%s on %s; detail:\n%s",
+                max_mds,
+                fs_name,
+                detail,
+            )
+            if check_ec:
+                raise CommandFailed(
+                    f"Cluster not HEALTH_OK before "
+                    f"ceph fs set {fs_name} max_mds {max_mds}"
+                )
+
+        return client.exec_command(
+            sudo=True,
+            cmd=f"ceph fs set {fs_name} max_mds {max_mds}",
+            check_ec=check_ec,
+        )
+
     @function_execution_time
     def create_nfs_export(
         self, client, nfs_cluster_name, binding, fs_name, validate=True, **kwargs
@@ -3344,9 +3480,26 @@ os.system('sudo systemctl start  network')
                 if compile_timeout is None:
                     compile_timeout = kwargs.get("run_time", 1) * 60
                 compile_timeout = int(compile_timeout)
+                # RHEL 10+: openssl-devel ships an empty engine.h (no ENGINE API);
+                # full `make` dies in certs/extract-cert.c. Build fs/ + kernel/
+                # only so compile load still runs. RHEL 9 and older keep full make.
+                rhel_out, _ = client.exec_command(
+                    sudo=True, cmd="rpm -E '%{rhel}'", check_ec=False
+                )
+                try:
+                    rhel_major = int(str(rhel_out).strip())
+                except (TypeError, ValueError):
+                    rhel_major = 0
+                make_targets = " fs/ kernel/" if rhel_major >= 10 else ""
+                if make_targets:
+                    log.info(
+                        "RHEL %s detected: using subset make targets fs/ kernel/ "
+                        "(skip certs/ OpenSSL ENGINE hostprog)",
+                        rhel_major,
+                    )
                 cmd = (
                     f"cd {io_path}/linux-6.5.11; make defconfig; "
-                    f"timeout {compile_timeout} make -j {cpu_cnt}"
+                    f"timeout {compile_timeout} make -j {cpu_cnt}{make_targets}"
                 )
                 out, err, exit_code, _ = client.exec_command(
                     sudo=True,
@@ -3362,6 +3515,16 @@ os.system('sudo systemctl start  network')
                         mounting_dir,
                     )
                 elif exit_code != 0:
+                    out_tail = (out or "")[-2000:]
+                    err_tail = (err or "")[-2000:]
+                    log.error(
+                        "Compile test failed on %s: exit %s; stdout tail:\n%s\n"
+                        "stderr tail:\n%s",
+                        mounting_dir,
+                        exit_code,
+                        out_tail,
+                        err_tail,
+                    )
                     raise CommandFailed(
                         f"Compile test failed on {mounting_dir}: "
                         f"exit {exit_code}, err={err}"
@@ -5317,6 +5480,23 @@ os.system('sudo systemctl start  network')
             log.info("Setting stop flag")
             stop_flag = True
 
+    def log_ceph_health_before_max_mds(self, client, context=""):
+        """
+        TEMPORARY (issue debug only): dump cluster health before ``fs set … max_mds``.
+
+        Run 7 Bugs #3–#12 failed with EPERM under an active health warning, but only
+        one log printed which warning (likely CEPHADM_STRAY nfs-ganesha). Capture
+        health / health detail / nfs orch ps at the call site so the next run shows
+        the warning. Remove once the EPERM source is confirmed — not a health gate.
+        """
+        out, _ = client.exec_command(
+            sudo=True,
+            cmd=("ceph health; ceph health detail;" " ceph orch ps --daemon_type nfs"),
+            check_ec=False,
+        )
+        log.info("Pre-max_mds health dump (%s): %s", context or "max_mds", out)
+        return out
+
     def set_and_validate_max_mds(self, clients, fs_name, max_mds_value):
         """
         Set the max_mds value for a specified Ceph file system and validate the change.
@@ -5335,6 +5515,9 @@ os.system('sudo systemctl start  network')
         bool
             True if the max_mds value was set and validated successfully, False otherwise.
         """
+        self.log_ceph_health_before_max_mds(
+            clients, context=f"{fs_name} max_mds={max_mds_value}"
+        )
         clients.exec_command(
             sudo=True, cmd=f"ceph fs set {fs_name} max_mds {max_mds_value}"
         )
