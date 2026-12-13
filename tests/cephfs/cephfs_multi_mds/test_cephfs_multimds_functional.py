@@ -1,5 +1,6 @@
 import json
 import random
+import re
 import string
 import traceback
 
@@ -10,6 +11,11 @@ from utility.log import Log
 from utility.retry import retry
 
 log = Log(__name__)
+
+# Host names in CEPHADM_* health detail, e.g.:
+#   host ceph-…-node9 `cephadm ls` failed: …
+#   host ceph-…-node7 (10.242.1.39) failed check: …
+_CEPHADM_HOST_RE = re.compile(r"host\s+(\S+?)(?:\s+\(|\s+`cephadm|\s+failed\b)")
 
 
 def run(ceph_cluster, **kw):
@@ -248,6 +254,10 @@ def run(ceph_cluster, **kw):
             log.error("Cluster health is not OK even after waiting for 5 mins.")
             return 1
 
+        # File logs for mgr remotes / cephadm ls (Errno 104 / HOST_CHECK triage).
+        # Suite collect-ceph-logs already tars /var/log/ceph.
+        _enable_mgr_cephadm_probe_logs(clients[0])
+
         log.info("Capture the mds states before rebooting")
         mds_info_before_for_fs1 = fs_util_v1.get_mds_states_active_standby_replay(
             fs_name1, clients[0]
@@ -314,6 +324,7 @@ def run(ceph_cluster, **kw):
         )
         if cephfs_common_utils.wait_for_healthy_ceph(clients[0], 300):
             log.error("Cluster health is not OK even after waiting for 5 mins.")
+            _dump_cephadm_probe_evidence(clients[0], ceph_cluster)
             return 1
         log.info(
             "\n"
@@ -611,6 +622,10 @@ def run(ceph_cluster, **kw):
         return 1
     finally:
         log.info("Cleaning up the system")
+        try:
+            _disable_mgr_cephadm_probe_logs(clients[0])
+        except Exception as cleanup_ex:
+            log.warning("mgr/cephadm probe-log cleanup skipped: %s", cleanup_ex)
         all_paths = kernel_subvol_mount_paths + fuse_subvol_mount_paths
         for path in all_paths:
             clients[0].exec_command(sudo=True, cmd=f"find {path} -type f -delete")
@@ -630,6 +645,68 @@ def run(ceph_cluster, **kw):
         log.info("Delete Filesystems with standby-replay")
         fs_util_v1.remove_fs(clients[0], fs_name1, validate=True)
         fs_util_v1.remove_fs(clients[0], fs_name2, validate=True)
+
+
+def _enable_mgr_cephadm_probe_logs(client):
+    """Write mgr + cephadm-module logs to file for remotes/cephadm-ls triage."""
+    log.info("Enabling mgr/cephadm file logs for post-reboot probe triage")
+    for cmd in (
+        "ceph config set mgr log_to_file true",
+        "ceph config set mgr debug_mgr 10",
+        "ceph config set mgr mgr/cephadm/log_to_file true",
+        "ceph config set mgr mgr/cephadm/log_level debug",
+    ):
+        client.exec_command(sudo=True, cmd=cmd)
+
+
+def _disable_mgr_cephadm_probe_logs(client):
+    """Best-effort undo of _enable_mgr_cephadm_probe_logs."""
+    log.info("Disabling mgr/cephadm probe file logs")
+    for cmd in (
+        "ceph config set mgr log_to_file false",
+        "ceph config rm mgr debug_mgr",
+        "ceph config rm mgr mgr/cephadm/log_to_file",
+        "ceph config rm mgr mgr/cephadm/log_level",
+    ):
+        try:
+            client.exec_command(sudo=True, cmd=cmd, check_ec=False)
+        except Exception as ex:
+            log.warning("probe-log cleanup failed (%s): %s", cmd, ex)
+
+
+def _dump_cephadm_probe_evidence(client, ceph_cluster):
+    """
+    On sticky CEPHADM_* after intentional MDS host reboot: log health detail
+    and best-effort sshd journal from the host named in the warning.
+    """
+    detail, _ = client.exec_command(sudo=True, cmd="ceph health detail", check_ec=False)
+    detail = detail or ""
+    log.error("ceph health detail at post-failover health fail:\n%s", detail)
+
+    hosts = list(dict.fromkeys(_CEPHADM_HOST_RE.findall(detail)))
+    if not hosts:
+        log.warning("No CEPHADM host name parsed from health detail; skip sshd dump")
+        return
+
+    nodes_by_host = {n.hostname: n for n in ceph_cluster.get_nodes()}
+    for hostname in hosts:
+        node = nodes_by_host.get(hostname)
+        if node is None:
+            log.warning("CEPHADM host %s not in cluster node list", hostname)
+            continue
+        try:
+            out, _ = node.exec_command(
+                sudo=True,
+                cmd="journalctl -u sshd --no-pager -n 200",
+                check_ec=False,
+            )
+            log.error(
+                "journalctl -u sshd (last 200) on %s:\n%s",
+                hostname,
+                out or "(empty)",
+            )
+        except Exception as ex:
+            log.warning("sshd journal dump failed on %s: %s", hostname, ex)
 
 
 def compare_mds_info(pre_reboot_info, post_reboot_info, check_standby_replay=False):

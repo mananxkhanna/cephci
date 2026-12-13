@@ -152,20 +152,99 @@ def mds_cache_io(path, client):
     )
 
 
-def check_mds_dbg_log(fsid, msg_type, mds_node, active_mds):
-    """Grep active MDS log only — not /var/log/ceph/<fsid>/* (too slow at debug_mds 10)."""
+# Cap stress-window scan so a multi‑GB debug_mds 10 slice cannot hit the 600s SSH timeout.
+_MAX_MDS_LOG_SCAN_BYTES = 200 * 1024 * 1024
+
+
+def _active_mds_log_path(fsid, active_mds):
+    return f"/var/log/ceph/{fsid}/ceph-mds.{active_mds}.log"
+
+
+def _mds_log_size_bytes(mds_node, mds_log):
+    out, _ = mds_node.exec_command(
+        sudo=True,
+        cmd=f"stat -c%s {mds_log}",
+        check_ec=False,
+    )
+    out = (out or "").strip()
+    if not out.isdigit():
+        raise CommandFailed(f"Could not stat MDS log size for {mds_log}: {out!r}")
+    return int(out)
+
+
+def truncate_active_mds_log(mds_node, mds_log):
+    """
+    Truncate the active MDS log just before stress so evidence starts clean.
+
+    Uses truncate -s 0 (same inode) so an already-open MDS fd keeps writing.
+    """
+    mds_node.exec_command(
+        sudo=True,
+        cmd=f"touch {mds_log} && truncate -s 0 {mds_log}",
+    )
+    size = _mds_log_size_bytes(mds_node, mds_log)
+    if size != 0:
+        raise CommandFailed(f"Failed to truncate {mds_log}; size={size}")
+    log.info(f"Truncated active MDS log before stress: {mds_log}")
+
+
+def check_mds_dbg_log(fsid, msg_type, mds_node, active_mds, log_start_offset=0):
+    """
+    Grep active MDS log only — not /var/log/ceph/<fsid>/*.
+
+    Scans the stress window [log_start_offset, current EOF], refreshed at each
+    call. If that window exceeds _MAX_MDS_LOG_SCAN_BYTES, only the trailing
+    cap of the window is scanned (still within the stress phase).
+    """
     msg_info = {
         "cache_used": "mds.0.cache trim bytes_used=",
         "cache_trimmed": "mds.0.cache trim_lru trimmed",
         "caps_recalled": "mds.0.server recalled",
     }
-    mds_log = f"/var/log/ceph/{fsid}/ceph-mds.{active_mds}.log"
-    cmd = f'grep "{msg_info[msg_type]}" {mds_log}'
-    out, _ = mds_node.exec_command(
-        sudo=True,
-        cmd=cmd,
+    pattern = msg_info[msg_type]
+    mds_log = _active_mds_log_path(fsid, active_mds)
+    end_offset = _mds_log_size_bytes(mds_node, mds_log)
+    if end_offset < log_start_offset:
+        raise CommandFailed(
+            f"MDS log shrank/rotated during stress: {mds_log} "
+            f"size={end_offset} < start_offset={log_start_offset}"
+        )
+
+    scan_start = log_start_offset
+    window_len = end_offset - log_start_offset
+    if window_len > _MAX_MDS_LOG_SCAN_BYTES:
+        scan_start = end_offset - _MAX_MDS_LOG_SCAN_BYTES
+        log.warning(
+            "Stress log window %s bytes exceeds cap %s; scanning last %s bytes "
+            "of window in %s [%s,%s]",
+            window_len,
+            _MAX_MDS_LOG_SCAN_BYTES,
+            _MAX_MDS_LOG_SCAN_BYTES,
+            mds_log,
+            scan_start,
+            end_offset,
+        )
+
+    # Fast byte-window extract (tail -c), then grep. || true → empty match is ours.
+    # head -c bounds the stop at end_offset so we do not over-read past the checkpoint.
+    scan_len = end_offset - scan_start
+    cmd = (
+        f"tail -c +{scan_start + 1} {mds_log} | head -c {scan_len} | "
+        f'grep -F "{pattern}" || true'
     )
-    out = out.strip()
+    log.info(
+        "Scanning MDS dbg log window %s [%s,%s] for %r",
+        mds_log,
+        scan_start,
+        end_offset,
+        pattern,
+    )
+    out, _ = mds_node.exec_command(sudo=True, cmd=cmd)
+    out = (out or "").strip()
+    if not out:
+        raise CommandFailed(
+            f"No '{pattern}' in {mds_log} window [{scan_start},{end_offset}]"
+        )
     mds_dbg_msgs = out.split("\n")
     if msg_type == "cache_used":
         cache_used_pct_list = []
@@ -177,24 +256,20 @@ def check_mds_dbg_log(fsid, msg_type, mds_node, active_mds):
             limit_val = re.findall(r"(\d+)(\w+)", limit)[0][0]
             cache_used_pct = math.floor(float(int(bytes_val) / int(limit_val)) * 100)
             cache_used_pct_list.append(cache_used_pct)
-        cache_used_pct = max(cache_used_pct_list)
-        return float(cache_used_pct)
-    elif msg_type == "cache_trimmed":
+        return float(max(cache_used_pct_list))
+    if msg_type == "cache_trimmed":
         trimmed_items_list = []
         for line in mds_dbg_msgs:
             trim_msg_list = line.split()
-            trimmed_items = int(trim_msg_list[6])
-            trimmed_items_list.append(trimmed_items)
-        trimmed_items = max(trimmed_items_list)
-        return trimmed_items
-    elif msg_type == "caps_recalled":
+            trimmed_items_list.append(int(trim_msg_list[6]))
+        return max(trimmed_items_list)
+    if msg_type == "caps_recalled":
         caps_recalled_list = []
         for line in mds_dbg_msgs:
             recall_msg_list = line.split()
-            caps_recalled = int(recall_msg_list[5])
-            caps_recalled_list.append(caps_recalled)
-        caps_recalled = max(caps_recalled_list)
-        return caps_recalled
+            caps_recalled_list.append(int(recall_msg_list[5]))
+        return max(caps_recalled_list)
+    raise CommandFailed(f"Unknown msg_type for MDS dbg log check: {msg_type}")
 
 
 def run(ceph_cluster, **kw):
@@ -331,6 +406,12 @@ def run(ceph_cluster, **kw):
                 active_mds_node = mds_nodes_iter
         daemons_value = {"mds": 10}
         fs_util_v1.enable_logs(client, daemons_value)
+        fsid = fs_util_v1.get_fsid(client)
+        mds_log = _active_mds_log_path(fsid, active_mds)
+        # Clean slate just before stress; start offset anchors the scan window.
+        truncate_active_mds_log(active_mds_node, mds_log)
+        log_start_offset = _mds_log_size_bytes(active_mds_node, mds_log)
+
         log.info("Start MDS Load to increase MEM usage by 130%")
         fs_util_v1.mds_mem_cpu_load(
             client, 110, 50, active_mds, active_mds_node, sv_list, mnt_info
@@ -344,13 +425,17 @@ def run(ceph_cluster, **kw):
             )
             return 1
         log.info(f"MDS MEM usage : MEM - {mds_mem_used_pct}")
-        fsid = fs_util_v1.get_fsid(client)
 
         retry_cnt = 3
         while retry_cnt > 0:
             msg_type = "cache_used"
+            # end bound = EOF at each check (refreshed inside check_mds_dbg_log)
             mds_cache_used_pct = check_mds_dbg_log(
-                fsid, msg_type, active_mds_node, active_mds
+                fsid,
+                msg_type,
+                active_mds_node,
+                active_mds,
+                log_start_offset=log_start_offset,
             )
             log.info(f"mds_cache_used_pct:{mds_cache_used_pct}")
             if mds_cache_used_pct < 95:
@@ -362,9 +447,21 @@ def run(ceph_cluster, **kw):
             else:
                 retry_cnt = 0
         msg_type = "cache_trimmed"
-        trimmed_items = check_mds_dbg_log(fsid, msg_type, active_mds_node, active_mds)
+        trimmed_items = check_mds_dbg_log(
+            fsid,
+            msg_type,
+            active_mds_node,
+            active_mds,
+            log_start_offset=log_start_offset,
+        )
         msg_type = "caps_recalled"
-        caps_recalled = check_mds_dbg_log(fsid, msg_type, active_mds_node, active_mds)
+        caps_recalled = check_mds_dbg_log(
+            fsid,
+            msg_type,
+            active_mds_node,
+            active_mds,
+            log_start_offset=log_start_offset,
+        )
         log.info(
             f"Cache items trimmed : {trimmed_items},Caps Recalled : {caps_recalled}"
         )

@@ -4,6 +4,8 @@ import string
 import time
 import traceback
 
+from requests.exceptions import ConnectionError as RequestsConnectionError
+
 from ceph.ceph import CommandFailed
 from ceph.parallel import parallel
 from ceph.utils import find_vm_node_by_hostname
@@ -13,6 +15,46 @@ from utility.log import Log
 from utility.retry import retry
 
 log = Log(__name__)
+
+# Transient transport failures on node power ops (connection reset / aborted).
+_NODE_POWER_CONN_ERRORS = (
+    RequestsConnectionError,
+    ConnectionError,
+    ConnectionResetError,
+)
+
+
+@retry(_NODE_POWER_CONN_ERRORS, tries=3, delay=10)
+def _shutdown_node(target_node, wait=True):
+    target_node.shutdown(wait=wait)
+
+
+@retry(_NODE_POWER_CONN_ERRORS, tries=3, delay=10)
+def _power_on_node(target_node):
+    target_node.power_on()
+
+
+def _wait_mdsmap_no_failed(client, find_mdsmap, timeout=300, interval=10):
+    """
+    Poll fs status until no MDS rank is in 'failed', or raise.
+    Same pass/fail as a one-shot check; only the wait is bounded.
+    """
+    end = time.time() + timeout
+    last_map = None
+    while time.time() < end:
+        out, _ = client.exec_command(sudo=True, cmd=find_mdsmap)
+        last_map = json.loads(out)["mdsmap"]
+        failed = [m for m in last_map if m.get("state") == "failed"]
+        if not failed:
+            log.info("No failed MDS ranks; mdsmap=%s", last_map)
+            return last_map
+        log.info(
+            "Waiting for failed ranks to clear (%s left): %s",
+            len(failed),
+            failed,
+        )
+        time.sleep(interval)
+    raise CommandFailed(f"MDS ranks still failed after {timeout}s: mdsmap={last_map}")
 
 
 def run(ceph_cluster, **kw):
@@ -118,7 +160,7 @@ def run(ceph_cluster, **kw):
             if mds.node.hostname == first_shut:
                 bringup_mds.append(mds)
                 target_node = find_vm_node_by_hostname(ceph_cluster, mds.node.hostname)
-                target_node.shutdown(wait=True)
+                _shutdown_node(target_node, wait=True)
         # updating mds
         out2 = client1.exec_command(sudo=True, cmd=find_mdsmap)
         output2 = json.loads(out2[0])
@@ -136,7 +178,7 @@ def run(ceph_cluster, **kw):
             log.info(up_mds2)
             for mds in bringup_mds:
                 target_node = find_vm_node_by_hostname(ceph_cluster, mds.node.hostname)
-                target_node.power_on()
+                _power_on_node(target_node)
             raise CommandFailed(
                 f"Standby mds {standby_mds[0]} is not promoted to active"
             )
@@ -157,7 +199,7 @@ def run(ceph_cluster, **kw):
                         target_node = find_vm_node_by_hostname(
                             ceph_cluster, mdss.node.hostname
                         )
-                        target_node.shutdown(wait=True)
+                        _shutdown_node(target_node, wait=True)
                         break
         out4 = client1.exec_command(sudo=True, cmd=find_mdsmap)
         output4 = json.loads(out4[0])
@@ -165,17 +207,10 @@ def run(ceph_cluster, **kw):
         log.info(f"mdsmap4={mdsmap4}")
         for bring in bringup_mds:
             target_node = find_vm_node_by_hostname(ceph_cluster, bring.node.hostname)
-            target_node.power_on()
-        # check if the mds is restarted
-        time.sleep(5)
-        out5 = client1.exec_command(sudo=True, cmd=find_mdsmap)
-        output5 = json.loads(out5[0])
-        mdsmap5 = output5["mdsmap"]
+            _power_on_node(target_node)
+        # Same assert as before (no rank still 'failed'); poll instead of sleep(5).
+        mdsmap5 = _wait_mdsmap_no_failed(client1, find_mdsmap)
         log.debug("Output of mdsmap5: {}".format(mdsmap5))
-        for mds in mdsmap5:
-            if mds.get("state") == "failed":
-                mds_id = mds.get("name") or f"rank {mds.get('rank')}"
-                raise CommandFailed(f"mds {mds_id} is not in active state")
         return 0
     except Exception as e:
         log.error(e)

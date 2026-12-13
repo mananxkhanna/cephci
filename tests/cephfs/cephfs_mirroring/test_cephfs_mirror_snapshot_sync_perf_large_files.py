@@ -787,10 +787,12 @@ def _remount_nfs(client, mount_dir, nfs_server, nfs_export, fs_util):
 def _generate_large_files_on_client(client, io_dir, num_files, file_size_mb, timeout):
     """Generate large files using dd on the remote client, failing on any error."""
     # set -e aborts the loop on any dd failure so errors are not silently swallowed.
+    # Double-quote the path so the remote shell expands $i (single quotes made
+    # every iteration overwrite one literal file named large_file_$i).
     cmd = (
         f"set -e; "
         f"for i in $(seq 1 {num_files}); do "
-        f"dd if=/dev/urandom of='{io_dir}/large_file_$i' "
+        f'dd if=/dev/urandom of="{io_dir}/large_file_$i" '
         f"bs=1M count={file_size_mb} status=none; "
         f"done"
     )

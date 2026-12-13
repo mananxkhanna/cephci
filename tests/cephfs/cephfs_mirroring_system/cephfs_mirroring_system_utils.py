@@ -83,6 +83,177 @@ def collect_nfs_debug_snapshot(
         return 1
 
 
+def wait_for_nfs_service_running(client, nfs_name, timeout=900, interval=30, reason=""):
+    """Poll until all ``nfs.<nfs_name>`` orch daemons report ``running``.
+
+    After a host reboot, NFS units are not systemd-enabled (cephadm
+    ``DISABLED_SERVICES``); the mgr starts them on a later serve-loop pass
+    (often ~10 min with 600s intervals). Blind mount ``touch`` retries alone
+    can fail before Ganesha is back. Returns 0 when all listed daemons for
+    the service are ``running``, else 1 on timeout.
+    """
+    service = f"nfs.{nfs_name}"
+    deadline = time.time() + timeout
+    label = reason or service
+    log.info(
+        "Waiting up to %ss for %s daemons running (%s); poll every %ss",
+        timeout,
+        service,
+        label,
+        interval,
+    )
+    last_summary = ""
+    while time.time() < deadline:
+        remaining = int(deadline - time.time())
+        try:
+            out, _ = client.exec_command(
+                sudo=True,
+                cmd=f"ceph orch ps --service_name {service} --format json",
+                check_ec=False,
+            )
+            daemons = json.loads(out) if out and str(out).strip() else []
+            if not isinstance(daemons, list):
+                daemons = [daemons]
+        except (TypeError, json.JSONDecodeError, Exception) as ex:
+            log.warning(
+                "NFS orch ps parse failed (%s); retrying (%ss left): %s",
+                label,
+                remaining,
+                ex,
+            )
+            time.sleep(interval)
+            continue
+
+        statuses = []
+        for d in daemons:
+            statuses.append(
+                {
+                    "name": d.get("daemon_name") or d.get("daemon_id"),
+                    "host": d.get("hostname"),
+                    "status": d.get("status_desc"),
+                }
+            )
+        running = [s for s in statuses if s["status"] == "running"]
+        summary = (
+            "; ".join(f"{s['name']}@{s['host']}={s['status']}" for s in statuses)
+            or "(no daemons listed)"
+        )
+        if summary != last_summary:
+            log.info(
+                "NFS wait (%s): %s/%s running [%s] (%ss left)",
+                label,
+                len(running),
+                len(statuses),
+                summary,
+                remaining,
+            )
+            last_summary = summary
+
+        if statuses and len(running) == len(statuses):
+            log.info(
+                "NFS wait (%s): all %s daemon(s) running for %s",
+                label,
+                len(running),
+                service,
+            )
+            return 0
+        time.sleep(interval)
+
+    log.error(
+        "NFS wait (%s): timed out after %ss — not all %s daemons running "
+        "(last: %s). Ganesha may still be waiting on mgr serve-loop start.",
+        label,
+        timeout,
+        service,
+        last_summary or "n/a",
+    )
+    return 1
+
+
+def _temp_probe_cephadm_nfs_ganesha_stray_fix(client, ceph_cluster):
+    """TEMP (F-08 / IBMCEPH-22711) — remove after next Ext_Reg run.
+
+    Logs whether active mgr ``cephadm/serve.py`` mentions ``nfs-ganesha``
+    (upstream ``ec7f783220``). Match → fix likely present; no match → still
+    the ``nfs-ganesha.nfs.*`` vs ``nfs.*`` stray naming bug. Best-effort only.
+    """
+    log.info(
+        "TEMP F-08: probing mgr cephadm/serve.py for nfs-ganesha "
+        "(IBMCEPH-22711 / upstream ec7f783220)"
+    )
+    try:
+        ver, _ = client.exec_command(sudo=True, cmd="ceph version", check_ec=False)
+        log.info("TEMP F-08: ceph version: %s", (ver or "").strip())
+        out, _ = client.exec_command(
+            sudo=True,
+            cmd="ceph orch ps --daemon-type=mgr --format json",
+            check_ec=False,
+        )
+        mgrs = json.loads(out) if out and out.strip() else []
+        if not mgrs:
+            log.warning("TEMP F-08: no mgr daemons from orch ps; skip probe")
+            return
+        mgr = next(
+            (
+                m
+                for m in mgrs
+                if m.get("status_desc") == "running" and m.get("container_id")
+            ),
+            mgrs[0],
+        )
+        hostname = mgr.get("hostname")
+        container_id = (mgr.get("container_id") or "")[:12]
+        daemon_name = mgr.get("daemon_name") or mgr.get("daemon_id")
+        log.info(
+            "TEMP F-08: using mgr host=%s daemon=%s container=%s",
+            hostname,
+            daemon_name,
+            container_id,
+        )
+        if not hostname or not container_id:
+            log.warning("TEMP F-08: missing host/container_id; skip probe")
+            return
+        mgr_node = None
+        for role in ("mgr", "mon", "osd"):
+            objs = ceph_cluster.get_ceph_objects(role) or []
+            hit = next(
+                (o for o in objs if o.node.hostname == hostname),
+                None,
+            )
+            if hit:
+                mgr_node = hit
+                break
+        if not mgr_node:
+            log.warning(
+                "TEMP F-08: no cluster object for host %s; skip probe", hostname
+            )
+            return
+        serve_py = "/usr/share/ceph/mgr/cephadm/serve.py"
+        grep_out, grep_err = mgr_node.exec_command(
+            sudo=True,
+            cmd=(
+                f"podman exec {container_id} " f"grep -n nfs-ganesha {serve_py} || true"
+            ),
+            check_ec=False,
+        )
+        hits = (grep_out or "").strip()
+        if hits:
+            log.info(
+                "TEMP F-08: serve.py HAS nfs-ganesha references "
+                "(fix likely present):\n%s",
+                hits,
+            )
+        else:
+            log.warning(
+                "TEMP F-08: serve.py has NO nfs-ganesha references "
+                "(fix absent; expect CEPHADM_STRAY_DAEMON nfs-ganesha.nfs.*). "
+                "stderr=%s",
+                (grep_err or "").strip(),
+            )
+    except Exception as ex:
+        log.warning("TEMP F-08: probe failed (non-fatal): %s", ex)
+
+
 _SMALLFILE_OPS = [
     "create",
     "read",
@@ -887,6 +1058,10 @@ def setup_mirroring_test_environment(
         source_nfs_servers,
         reason="post-nfs-create baseline",
         dump_output=True,
+    )
+    # TEMP F-08: build probe for nfs-ganesha stray fix — remove after next Ext_Reg.
+    _temp_probe_cephadm_nfs_ganesha_stray_fix(
+        source_client, ceph_cluster_dict.get("ceph1")
     )
 
     nfs_export_name_1 = "/export_source_nfs_1_" + "".join(

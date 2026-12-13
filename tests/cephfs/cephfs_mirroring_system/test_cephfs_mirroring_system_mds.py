@@ -14,6 +14,7 @@ from tests.cephfs.cephfs_mirroring_system.cephfs_mirroring_system_utils import (
     run_systemctl_restart,
     setup_mirroring_test_environment,
     start_background_ios,
+    wait_for_nfs_service_running,
     wait_for_snaps_synced_increase,
 )
 from tests.cephfs.lib.cephfs_common_lib import CephFSCommonUtils
@@ -352,6 +353,32 @@ def run(ceph_cluster, **kw):
                     reason=f"after {test_name} before mount check",
                     dump_output=True,
                 )
+
+            # F-09: NFS is not systemd-enabled; after host reboot the mgr may
+            # take ~one serve-loop sleep (~10 min) to start Ganesha. Poll up to
+            # 15 min before mount touch so we do not fail on that designed lag.
+            if test_type == "node_reboot":
+                if wait_for_nfs_service_running(
+                    source_clients[0],
+                    nfs_name,
+                    timeout=900,
+                    interval=30,
+                    reason=f"after {test_name}",
+                ):
+                    collect_nfs_debug_snapshot(
+                        cephfs_common_utils,
+                        source_clients[0],
+                        nfs_name,
+                        nfs_servers,
+                        reason=f"nfs not running within 15m after {test_name}",
+                        dump_output=True,
+                    )
+                    log.error(
+                        "NFS service nfs.%s not fully running within 15m after %s",
+                        nfs_name,
+                        test_name,
+                    )
+                    return 1
 
             log.info("Verifying IO threads are still running after %s", test_name)
             for idx, t in enumerate(io_threads):
