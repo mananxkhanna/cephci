@@ -213,12 +213,15 @@ def run(ceph_cluster, **kwargs) -> int:
         orch.get_cluster_state(
             [
                 "ceph status",
+                "ceph health detail",
                 "ceph versions",
+                "ceph orch host ls --detail",
                 "ceph orch ps -f yaml",
                 "ceph orch ls -f yaml",
                 "ceph orch upgrade status",
                 "ceph mgr dump",  # https://bugzilla.redhat.com/show_bug.cgi?id=2033165#c2
                 "ceph mon stat",
+                "ceph log last 200 debug cephadm",
             ]
         )
 
