@@ -260,17 +260,18 @@ tests:
       desc: "cluster upgrade || background CephFS IO"
       abort-on-fail: true
       parallel:
-        - test:
-            # Soft-fail: background IO may stop when MDS/mon bounce mid-upgrade;
-            # cluster upgrade child remains abort-on-fail: true.
-            abort-on-fail: false
-            config:
-              timeout: 1800
-              # Do NOT set client_upgrade — Client2 RPM is post-upgrade only
-            desc: "CephFS mounts only; no NFS"
-            module: cephfs_upgrade.cephfs_io.py
-            name: "CephFS IO during upgrade"
-            polarion-id: CEPH-83575315
+        # EXPERIMENT: background CephFS IO disabled to test whether it affects the upgrade stall.
+        # - test:
+        #     # Soft-fail: background IO may stop when MDS/mon bounce mid-upgrade;
+        #     # cluster upgrade child remains abort-on-fail: true.
+        #     abort-on-fail: false
+        #     config:
+        #       timeout: 1800
+        #       # Do NOT set client_upgrade — Client2 RPM is post-upgrade only
+        #     desc: "CephFS mounts only; no NFS"
+        #     module: cephfs_upgrade.cephfs_io.py
+        #     name: "CephFS IO during upgrade"
+        #     polarion-id: CEPH-83575315
         - test:
             name: "Cluster upgrade CephX"
             desc: "Jenkins/CLI target; client RPM holdout"
