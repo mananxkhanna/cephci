@@ -145,7 +145,7 @@ tests:
       config:
         ENABLE_LOGS : 1
         daemon_list : ['mds','client','osd','mgr','mon']
-        daemon_dbg_level : {'mds':10,'client':10,'osd':5,'mgr':5,'mon':5}
+        daemon_dbg_level : {'mds':10,'client':10,'osd':5,'mgr':2,'mon':5}
   - test:
       abort-on-fail: false
       desc: "Set size limit for log rotation"
