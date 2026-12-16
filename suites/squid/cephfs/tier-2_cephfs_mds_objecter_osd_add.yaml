@@ -1,0 +1,161 @@
+---
+#=======================================================================================================================
+# Tier-level: 2
+# Test-Suite: tier-2_cephfs_mds_objecter_osd_add.yaml
+# Conf file : conf/squid/cephfs/tier-2_cephfs_5-node-3-clients.yaml
+# JIRA      : IBMCEPH-23490 - Recurring MDS_SLOW_METADATA_IO and MDS_SLOW_REQUEST with outstanding Objecter requests
+#             and no matching in-flight operations on the target OSDs
+# Scenario  : Customer added 6 new OSDs (capacity expansion) to a cluster with 3 active MDS ranks and client IO.
+#             PGs re-peered with the new OSDs as primary, MDS objecter requests sent during peering stayed
+#             outstanding while the OSD showed no in-flight ops (MDS blocked, journal stall).
+# Layout    : 3 OSD hosts x 5 disks. Only 3 disks per host are deployed as OSDs during cluster deployment
+#             (spec "limit: 3"), the remaining 2 disks per host are used later to add OSDs under client IO.
+#=======================================================================================================================
+tests:
+  - test:
+      name: setup install pre-requisistes
+      desc: Setup phase to deploy the required pre-requisites for running the tests.
+      module: install_prereq.py
+      abort-on-fail: true
+  - test:
+      name: cluster deployment
+      desc: Deploy cluster with a subset of the available disks used as OSDs.
+      module: test_cephadm.py
+      polarion-id:
+      config:
+        verify_cluster_health: true
+        steps:
+          - config:
+              command: bootstrap
+              service: cephadm
+              base_cmd_args:
+                verbose: true
+              args:
+                mon-ip: node1
+                orphan-initial-daemons: true
+                skip-monitoring-stack: true
+          - config:
+              command: add_hosts
+              service: host
+              args:
+                attach_ip_address: true
+                labels: apply-all-labels
+          - config:
+              command: apply
+              service: mgr
+              args:
+                placement:
+                  label: mgr
+          - config:
+              command: apply
+              service: mon
+              args:
+                placement:
+                  label: mon
+          - config:
+              command: apply_spec
+              service: orch
+              validate-spec-services: true
+              specs:
+                - service_type: osd
+                  service_id: osd_limited
+                  placement:
+                    label: osd
+                  spec:
+                    data_devices:
+                      size: "'1G:'"
+                      limit: 3            # per host, remaining disks stay available for later OSD add
+          # Mark the OSD spec unmanaged so cephadm does not consume the free disks later
+          # (a managed spec is re-evaluated and "limit" applies to the still-available disks).
+          - config:
+              command: apply_spec
+              service: orch
+              validate-spec-services: false
+              specs:
+                - service_type: osd
+                  service_id: osd_limited
+                  unmanaged: true
+                  placement:
+                    label: osd
+                  spec:
+                    data_devices:
+                      size: "'1G:'"
+                      limit: 3
+          - config:
+              command: shell
+              args:
+                - ceph
+                - fs
+                - volume
+                - create
+                - cephfs
+          - config:
+              command: apply
+              service: mds
+              base_cmd_args:
+                verbose: true
+              pos_args:
+                - cephfs
+              args:
+                placement:
+                  label: mds
+          - config:
+              command: shell
+              args:
+                - ceph
+                - fs
+                - set
+                - cephfs
+                - max_mds
+                - "3"
+      destroy-cluster: false
+      abort-on-fail: true
+  - test:
+      name: configure client 1
+      desc: Configure the CephFS client system 1
+      module: test_client.py
+      config:
+        command: add
+        id: client.1
+        node: node6
+        install_packages:
+          - ceph-common
+          - ceph-fuse
+        copy_admin_keyring: true
+      destroy-cluster: false
+      abort-on-fail: true
+  - test:
+      name: configure client 2
+      desc: Configure the CephFS client system 2
+      module: test_client.py
+      config:
+        command: add
+        id: client.2
+        node: node7
+        install_packages:
+          - ceph-common
+          - ceph-fuse
+        copy_admin_keyring: true
+      destroy-cluster: false
+      abort-on-fail: true
+  - test:
+      name: configure client 3
+      desc: Configure the CephFS client system 3
+      module: test_client.py
+      config:
+        command: add
+        id: client.3
+        node: node8
+        install_packages:
+          - ceph-common
+          - ceph-fuse
+        copy_admin_keyring: true
+      destroy-cluster: false
+      abort-on-fail: true
+  # TODO(IBMCEPH-23490): add a test module that, with IO running from the 3 clients on the 3 active ranks,
+  # adds the 6 free disks as new OSDs (ceph orch daemon add osd <host>:<dev>) and, after PGs re-peer, checks
+  #   - "ceph tell mds.<fs>:<rank> objecter_requests" drains (no tid outstanding past a timeout)
+  #   - "ceph tell mds.<fs>:<rank> dump_blocked_ops" is empty
+  #   - no MDS_SLOW_METADATA_IO / MDS_SLOW_REQUEST in "ceph health detail"
+  # Existing modules that can be reused for the pieces: tests/cephfs/osd_add_rm_FS_IO.py (OSD add/remove
+  # under FS IO) and ceph.rados.utils.add_osd.
