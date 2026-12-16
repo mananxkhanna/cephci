@@ -8,8 +8,9 @@
 # Scenario  : Customer added 6 new OSDs (capacity expansion) to a cluster with 3 active MDS ranks and client IO.
 #             PGs re-peered with the new OSDs as primary, MDS objecter requests sent during peering stayed
 #             outstanding while the OSD showed no in-flight ops (MDS blocked, journal stall).
-# Layout    : 3 OSD hosts x 5 disks. Only 3 disks per host are deployed as OSDs during cluster deployment
-#             (spec "limit: 3"), the remaining 2 disks per host are used later to add OSDs under client IO.
+# Layout    : 5 OSD hosts x 5 disks. Only 3 disks per host are deployed as OSDs during cluster deployment
+#             (spec "limit: 3", 15 OSDs), the remaining 2 disks per host (10) are used later to add OSDs
+#             under client IO.
 #=======================================================================================================================
 tests:
   - test:

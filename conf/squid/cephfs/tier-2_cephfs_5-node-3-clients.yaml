@@ -1,6 +1,6 @@
 # 5 node cluster + 3 clients for IBMCEPH-23490 (MDS objecter requests stuck after OSD addition).
-# - 3 OSD hosts with 5 x 30GB disks each (15 disks). The suite deploys 3 per host and keeps 2 per host
-#   free so that 6 OSDs can be added later (mirrors the 6 OSDs added by the customer).
+# - All 5 cluster nodes are OSD hosts with 5 x 30GB disks each (25 disks). The suite deploys 3 per host
+#   and keeps 2 per host free so that OSDs can be added later (customer added 6 OSDs, 2 per host).
 # - 4 MDS daemons (node2-node5) to run 3 active ranks + 1 standby.
 globals:
   - ceph-cluster:
@@ -11,11 +11,17 @@ globals:
           - mon
           - mgr
           - installer
+          - osd
+        no-of-volumes: 5
+        disk-size: 30
       node2:
         role:
           - mon
           - mgr
           - mds
+          - osd
+        no-of-volumes: 5
+        disk-size: 30
       node3:
         role:
           - mon
