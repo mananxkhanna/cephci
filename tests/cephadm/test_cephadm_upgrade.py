@@ -167,6 +167,9 @@ def run(ceph_cluster, **kwargs) -> int:
         if not config.get("args", {}).get("rhcs-version", None):
             config.update({"args": {"image": "latest"}})
 
+        # Record the state the upgrade starts from, to compare against later
+        orch.log_upgrade_baseline()
+
         orch.start_upgrade(config)
 
         # Monitor upgrade status, till completion
