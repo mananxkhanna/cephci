@@ -1,0 +1,135 @@
+---
+#=======================================================================================================================
+# Tier-level: 2
+# Test-Suite: tier-2_cephfs_mds_objecter_osd_out.yaml
+# Conf file : conf/squid/cephfs/tier-2_cephfs_7-node-1-client.yaml
+# JIRA      : IBMCEPH-23490 - Recurring MDS_SLOW_METADATA_IO and MDS_SLOW_REQUEST with outstanding Objecter requests
+#             and no matching in-flight operations on the target OSDs
+# Scenario  : Storm the MDS (metadata IO, e.g. mdtest) from one client, then mark an OSD that is the primary of a
+#             metadata-pool PG out/in under that IO and check that the MDS objecter requests drain.
+# Layout    : node1-node5 OSD hosts (5 disks each, 3 deployed as OSDs by the "limit: 3" spec, 15 OSDs; 2 disks
+#             per host stay free to add OSDs later). node6-node7 run only MDS (1 daemon per host; more are added
+#             later to reach 3 active ranks + 1 standby).
+#             node8 is the single client.
+#=======================================================================================================================
+tests:
+  - test:
+      name: setup install pre-requisistes
+      desc: Setup phase to deploy the required pre-requisites for running the tests.
+      module: install_prereq.py
+      abort-on-fail: true
+  - test:
+      name: cluster deployment
+      desc: Deploy cluster with OSDs on node1-node5 only and MDS on node6-node7 only.
+      module: test_cephadm.py
+      polarion-id:
+      config:
+        verify_cluster_health: true
+        steps:
+          - config:
+              command: bootstrap
+              service: cephadm
+              base_cmd_args:
+                verbose: true
+              args:
+                mon-ip: node1
+                orphan-initial-daemons: true
+                skip-monitoring-stack: true
+          - config:
+              command: add_hosts
+              service: host
+              args:
+                attach_ip_address: true
+                labels: apply-all-labels
+          - config:
+              command: apply
+              service: mgr
+              args:
+                placement:
+                  label: mgr
+          - config:
+              command: apply
+              service: mon
+              args:
+                placement:
+                  label: mon
+          - config:
+              command: apply_spec
+              service: orch
+              validate-spec-services: true
+              specs:
+                - service_type: osd
+                  service_id: osd_limited
+                  placement:
+                    label: osd
+                  spec:
+                    data_devices:
+                      size: "'1G:'"
+                      limit: 3            # per host, remaining disks stay available for later OSD add
+          # Mark the OSD spec unmanaged so cephadm does not consume the free disks later
+          # (a managed spec is re-evaluated and "limit" applies to the still-available disks).
+          - config:
+              command: apply_spec
+              service: orch
+              validate-spec-services: false
+              specs:
+                - service_type: osd
+                  service_id: osd_limited
+                  unmanaged: true
+                  placement:
+                    label: osd
+                  spec:
+                    data_devices:
+                      size: "'1G:'"
+                      limit: 3
+          - config:
+              command: shell
+              args:
+                - ceph
+                - fs
+                - volume
+                - create
+                - cephfs
+          # MDS only on the hosts labelled "mds" (node6, node7): 1 daemon per host. More MDS are added later.
+          - config:
+              command: apply_spec
+              service: orch
+              validate-spec-services: false
+              specs:
+                - service_type: mds
+                  service_id: cephfs
+                  placement:
+                    label: mds
+          - config:
+              command: shell
+              args:
+                - ceph
+                - fs
+                - set
+                - cephfs
+                - max_mds
+                - "3"
+      destroy-cluster: false
+      abort-on-fail: true
+  - test:
+      name: configure client 1
+      desc: Configure the CephFS client system 1
+      module: test_client.py
+      config:
+        command: add
+        id: client.1
+        node: node8
+        install_packages:
+          - ceph-common
+          - ceph-fuse
+        copy_admin_keyring: true
+      destroy-cluster: false
+      abort-on-fail: true
+  # TODO(IBMCEPH-23490): add a test module that, with metadata IO (mdtest) running from client.1 on 3 pinned
+  # directories (one per active rank), marks one metadata-PG primary OSD out, waits for peering, marks it in
+  # again and checks
+  #   - "ceph tell mds.<fs>:<rank> objecter_requests" drains (no tid outstanding past a timeout)
+  #   - "ceph tell mds.<fs>:<rank> dump_blocked_ops" is empty
+  #   - no MDS_SLOW_METADATA_IO / MDS_SLOW_REQUEST in "ceph health detail"
+  # Existing modules that can be reused for the pieces: tests/cephfs/osd_add_rm_FS_IO.py (OSD add/remove
+  # under FS IO) and ceph.rados.utils.add_osd.
