@@ -1,9 +1,9 @@
-# 7 ceph nodes + 1 client for IBMCEPH-23490 (MDS objecter requests stuck after OSD addition/removal).
+# 7 ceph nodes + 2 clients for IBMCEPH-23490 (MDS objecter requests stuck after OSD addition/removal).
 # - node1-node5 : OSD hosts, 5 x 60GB disks each (the suite deploys 3 per host and keeps 2 per host free
 #                 so OSDs can be added later). node1-node3 also carry the mons, node1-node2 the mgrs.
 # - node6-node7 : MDS only (no OSD), so the metadata server has its own RAM and the OSD hosts are not
 #                 shared with it. 1 MDS daemon per host at deploy; more are added later.
-# - node8       : single CephFS client (kernel mount).
+# - node8-node9 : CephFS clients (kernel mount); client.1 on node8, client.2 on node9.
 globals:
   - ceph-cluster:
       name: ceph
@@ -46,5 +46,8 @@ globals:
         role:
           - mds
       node8:
+        role:
+          - client
+      node9:
         role:
           - client

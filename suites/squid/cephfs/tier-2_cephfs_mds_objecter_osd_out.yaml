@@ -2,15 +2,15 @@
 #=======================================================================================================================
 # Tier-level: 2
 # Test-Suite: tier-2_cephfs_mds_objecter_osd_out.yaml
-# Conf file : conf/squid/cephfs/tier-2_cephfs_7-node-1-client.yaml
+# Conf file : conf/squid/cephfs/tier-2_cephfs_7-node-2-clients.yaml
 # JIRA      : IBMCEPH-23490 - Recurring MDS_SLOW_METADATA_IO and MDS_SLOW_REQUEST with outstanding Objecter requests
 #             and no matching in-flight operations on the target OSDs
-# Scenario  : Storm the MDS (metadata IO, e.g. mdtest) from one client, then mark an OSD that is the primary of a
+# Scenario  : Storm the MDS (metadata IO, e.g. mdtest) from two clients, then mark an OSD that is the primary of a
 #             metadata-pool PG out/in under that IO and check that the MDS objecter requests drain.
 # Layout    : node1-node5 OSD hosts (5 disks each, 3 deployed as OSDs by the "limit: 3" spec, 15 OSDs; 2 disks
 #             per host stay free to add OSDs later). node6-node7 run only MDS (1 daemon per host; more are added
 #             later to reach 3 active ranks + 1 standby).
-#             node8 is the single client.
+#             node8 and node9 are the clients (client.1, client.2).
 #=======================================================================================================================
 tests:
   - test:
@@ -125,7 +125,21 @@ tests:
         copy_admin_keyring: true
       destroy-cluster: false
       abort-on-fail: true
-  # TODO(IBMCEPH-23490): add a test module that, with metadata IO (mdtest) running from client.1 on 3 pinned
+  - test:
+      name: configure client 2
+      desc: Configure the CephFS client system 2
+      module: test_client.py
+      config:
+        command: add
+        id: client.2
+        node: node9
+        install_packages:
+          - ceph-common
+          - ceph-fuse
+        copy_admin_keyring: true
+      destroy-cluster: false
+      abort-on-fail: true
+  # TODO(IBMCEPH-23490): add a test module that, with metadata IO (mdtest) running from client.1 and client.2 on 3 pinned
   # directories (one per active rank), marks one metadata-PG primary OSD out, waits for peering, marks it in
   # again and checks
   #   - "ceph tell mds.<fs>:<rank> objecter_requests" drains (no tid outstanding past a timeout)
